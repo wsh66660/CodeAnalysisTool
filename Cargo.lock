@@ -169,11 +169,33 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "776dfebd015e2d8732c684a2c71003674ccb49457b539b9e82151ba38e96dd7c"
 
 [[package]]
+name = "cat-callgraph"
+version = "0.1.0"
+dependencies = [
+ "cat-core",
+ "cat-graph",
+ "cat-ir",
+ "cat-java",
+]
+
+[[package]]
+name = "cat-cfg"
+version = "0.1.0"
+dependencies = [
+ "cat-core",
+ "cat-ir",
+ "cat-parser",
+ "tree-sitter",
+]
+
+[[package]]
 name = "cat-cli"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "cat-callgraph",
  "cat-core",
+ "cat-graph",
  "cat-ir",
  "cat-java",
  "cat-parser",
@@ -195,6 +217,23 @@ dependencies = [
  "serde",
  "sha2",
  "thiserror",
+]
+
+[[package]]
+name = "cat-dfg"
+version = "0.1.0"
+dependencies = [
+ "cat-cfg",
+ "cat-core",
+ "cat-ir",
+]
+
+[[package]]
+name = "cat-graph"
+version = "0.1.0"
+dependencies = [
+ "cat-core",
+ "cat-ir",
 ]
 
 [[package]]

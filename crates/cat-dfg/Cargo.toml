@@ -1,0 +1,9 @@
+[package]
+name = "cat-dfg"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+cat-core = { path = "../cat-core" }
+cat-ir = { path = "../cat-ir" }
+cat-cfg = { path = "../cat-cfg" }

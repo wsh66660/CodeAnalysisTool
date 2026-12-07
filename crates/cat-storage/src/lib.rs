@@ -112,6 +112,71 @@ impl SqliteRepository {
         .execute(&self.pool)
         .await
         .map_err(db)?;
+        // 图存储表预留（设计文档 13.4 节）：图分析在内存中执行，
+        // 数据库承担持久化与版本管理。
+        sqlx::query(
+            "CREATE TABLE IF NOT EXISTS graph_nodes (
+                id TEXT NOT NULL,
+                project_id TEXT NOT NULL,
+                version_id TEXT NOT NULL,
+                node_type TEXT NOT NULL,
+                symbol_id TEXT,
+                file_path TEXT,
+                start_line INTEGER,
+                end_line INTEGER,
+                properties TEXT,
+                PRIMARY KEY (project_id, version_id, id)
+            )",
+        )
+        .execute(&self.pool)
+        .await
+        .map_err(db)?;
+        sqlx::query(
+            "CREATE TABLE IF NOT EXISTS graph_edges (
+                id TEXT NOT NULL,
+                project_id TEXT NOT NULL,
+                version_id TEXT NOT NULL,
+                source_id TEXT NOT NULL,
+                target_id TEXT NOT NULL,
+                edge_type TEXT NOT NULL,
+                properties TEXT,
+                PRIMARY KEY (project_id, version_id, id)
+            )",
+        )
+        .execute(&self.pool)
+        .await
+        .map_err(db)?;
+        sqlx::query(
+            "CREATE INDEX IF NOT EXISTS idx_edges_src ON graph_edges (project_id, version_id, source_id, edge_type)",
+        )
+        .execute(&self.pool)
+        .await
+        .map_err(db)?;
+        sqlx::query(
+            "CREATE TABLE IF NOT EXISTS analysis_dependencies (
+                version_id TEXT NOT NULL,
+                project_id TEXT NOT NULL,
+                depends_on_version TEXT NOT NULL,
+                file_path TEXT NOT NULL,
+                content_hash TEXT NOT NULL,
+                PRIMARY KEY (version_id, file_path)
+            )",
+        )
+        .execute(&self.pool)
+        .await
+        .map_err(db)?;
+        sqlx::query(
+            "CREATE TABLE IF NOT EXISTS file_hashes (
+                project_id TEXT NOT NULL,
+                version_id TEXT NOT NULL,
+                path TEXT NOT NULL,
+                content_hash TEXT NOT NULL,
+                PRIMARY KEY (project_id, version_id, path)
+            )",
+        )
+        .execute(&self.pool)
+        .await
+        .map_err(db)?;
         Ok(())
     }
 
@@ -211,6 +276,77 @@ impl SqliteRepository {
         tx.commit().await.map_err(db)
     }
 
+    /// 批量写入调用图边（幂等：同版本重复扫描先清理旧边）。
+    pub async fn save_graph_edges(
+        &self,
+        project_id: &str,
+        version_id: &str,
+        edges: &[GraphEdgeRow],
+    ) -> CatResult<()> {
+        let mut tx = self
+            .pool
+            .begin()
+            .await
+            .map_err(|e| CatError::Storage(e.to_string()))?;
+        sqlx::query("DELETE FROM graph_edges WHERE project_id = ? AND version_id = ?")
+            .bind(project_id)
+            .bind(version_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(db)?;
+        for edge in edges {
+            sqlx::query(
+                "INSERT INTO graph_edges (id, project_id, version_id, source_id, target_id, edge_type, properties)
+                 VALUES (?, ?, ?, ?, ?, ?, ?)",
+            )
+            .bind(&edge.id)
+            .bind(project_id)
+            .bind(version_id)
+            .bind(&edge.source_id)
+            .bind(&edge.target_id)
+            .bind(&edge.edge_type)
+            .bind(&edge.properties)
+            .execute(&mut *tx)
+            .await
+            .map_err(db)?;
+        }
+        tx.commit().await.map_err(db)
+    }
+
+    /// 查询某方法的出边（CALLS）。
+    pub async fn find_call_edges(
+        &self,
+        project_id: &str,
+        version_id: &str,
+        source_query: &str,
+    ) -> CatResult<Vec<GraphEdgeRow>> {
+        let pattern = format!("%{source_query}%");
+        let rows = sqlx::query(
+            "SELECT e.id, e.source_id, e.target_id, e.edge_type, e.properties
+             FROM graph_edges e
+             JOIN analysis_versions v ON e.project_id = v.project_id AND e.version_id = v.id
+             WHERE e.project_id = ? AND e.version_id = ? AND v.status = 'READY'
+               AND e.edge_type = 'CALLS' AND e.source_id LIKE ?
+             ORDER BY e.source_id",
+        )
+        .bind(project_id)
+        .bind(version_id)
+        .bind(pattern)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(db)?;
+        Ok(rows
+            .into_iter()
+            .map(|row| GraphEdgeRow {
+                id: row.try_get(0).unwrap_or_default(),
+                source_id: row.try_get(1).unwrap_or_default(),
+                target_id: row.try_get(2).unwrap_or_default(),
+                edge_type: row.try_get(3).unwrap_or_default(),
+                properties: row.try_get(4).unwrap_or_default(),
+            })
+            .collect())
+    }
+
     pub async fn find_symbols(
         &self,
         project_id: &str,
@@ -255,6 +391,16 @@ pub struct SymbolRow {
     pub file_path: String,
     pub start_line: i64,
     pub end_line: i64,
+}
+
+/// 图边行：与具体数据库解耦的领域类型。
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct GraphEdgeRow {
+    pub id: String,
+    pub source_id: String,
+    pub target_id: String,
+    pub edge_type: String,
+    pub properties: Option<String>,
 }
 
 /// 存储后端统一接口：SQLite 与 MySQL 的 Repository 必须实现同一契约，

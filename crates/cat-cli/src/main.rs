@@ -39,14 +39,20 @@ async fn main() -> anyhow::Result<()> {
             revision,
             db,
         } => scan(&project_id, &source, &revision, &db).await?,
-        Commands::Query {
-            query: QueryCommands::Symbols {
+        Commands::Query { query } => match query {
+            QueryCommands::Symbols {
                 project_id,
                 revision,
                 pattern,
                 db,
-            },
-        } => query_symbols(&project_id, &revision, &pattern, &db).await?,
+            } => query_symbols(&project_id, &revision, &pattern, &db).await?,
+            QueryCommands::CallGraph {
+                project_id,
+                revision,
+                function,
+                db,
+            } => query_callgraph(&project_id, &revision, &function, &db).await?,
+        },
     }
     Ok(())
 }
@@ -133,6 +139,29 @@ async fn scan(
         .await?;
     repo.save_program(&version_id, &program, "READY").await?;
 
+    // CHA 解析调用点，CALLS 边持久化到 graph_edges
+    let resolved = cat_callgraph::resolve(&program);
+    let edges: Vec<cat_storage::GraphEdgeRow> = resolved
+        .graph
+        .edges()
+        .iter()
+        .enumerate()
+        .map(|(i, e)| cat_storage::GraphEdgeRow {
+            id: format!("edge-{i}"),
+            source_id: e.source.0.clone(),
+            target_id: e.target.0.clone(),
+            edge_type: e.edge_type.clone(),
+            properties: None,
+        })
+        .collect();
+    repo.save_graph_edges(project_id, &version_id, &edges)
+        .await?;
+    eprintln!(
+        "call graph: {} edges, {} unresolved call sites",
+        edges.len(),
+        resolved.unresolved
+    );
+
     let result = serde_json::json!({
         "projectId": project_id,
         "revision": revision,
@@ -158,6 +187,21 @@ async fn query_symbols(
             "{}\t{}\t{}:{}",
             row.symbol_type, row.qualified_name, row.file_path, row.start_line
         );
+    }
+    Ok(())
+}
+
+async fn query_callgraph(
+    project_id: &str,
+    revision: &str,
+    function: &str,
+    db_path: &str,
+) -> anyhow::Result<()> {
+    let repo = SqliteRepository::connect_path(db_path).await?;
+    let version_id = format!("v-{}", uuid_like(revision));
+    let rows = repo.find_call_edges(project_id, &version_id, function).await?;
+    for row in rows {
+        println!("{} -> {}", row.source_id, row.target_id);
     }
     Ok(())
 }

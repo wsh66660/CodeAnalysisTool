@@ -1,0 +1,8 @@
+[package]
+name = "cat-graph"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+cat-core = { path = "../cat-core" }
+cat-ir = { path = "../cat-ir" }

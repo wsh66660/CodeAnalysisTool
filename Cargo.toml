@@ -7,6 +7,10 @@ members = [
     "crates/cat-parser",
     "crates/cat-java",
     "crates/cat-ir",
+    "crates/cat-graph",
+    "crates/cat-callgraph",
+    "crates/cat-cfg",
+    "crates/cat-dfg",
     "crates/cat-storage",
 ]
 

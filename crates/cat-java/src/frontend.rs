@@ -178,10 +178,11 @@ fn walk(
                     .collect::<Vec<_>>()
                     .join(",")
             );
-            let fq = format!("{}#{}", owner_name, signature);
+            let fq = cat_ir::signature::canonical_signature(&owner_name, &name, &parameters.iter().map(|p| p.type_name.clone().unwrap_or_default()).collect::<Vec<_>>());
+            let key = cat_ir::signature::method_key(&owner_name, &name, &parameters.iter().map(|p| p.type_name.clone().unwrap_or_default()).collect::<Vec<_>>());
             let body = node.child_by_field_name("body");
             let method = MethodInfo {
-                key: MethodKey::new(fq.clone()),
+                key,
                 owner_type: Some(owner_name.clone()),
                 name: name.clone(),
                 parameters,
@@ -322,5 +323,57 @@ fn collect_call_sites(
     let children: Vec<Node> = node.children(&mut cursor).collect();
     for child in children {
         collect_call_sites(program, child, source, file_path, caller);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse_src(src: &str) -> Program {
+        let mut program = Program::new("p".into(), "r".into());
+        parse_file(&mut program, "Test.java", src).unwrap();
+        program
+    }
+
+    #[test]
+    fn interface_and_class_kinds_preserved() {
+        let program = parse_src(
+            "interface A { void m(); } class B implements A { public void m() {} }",
+        );
+        let kinds: Vec<(&str, &SymbolKind)> = program
+            .types
+            .iter()
+            .map(|t| (t.symbol.name.as_str(), &t.symbol.kind))
+            .collect();
+        assert!(kinds.contains(&("A", &SymbolKind::Interface)));
+        assert!(kinds.contains(&("B", &SymbolKind::Class)));
+    }
+
+    #[test]
+    fn overloads_have_distinct_keys() {
+        let program = parse_src(
+            "class C { int f(int a) { return a; } double f(double a) { return a; } }",
+        );
+        let mut keys: Vec<_> = program.methods.iter().map(|m| m.key.clone()).collect();
+        keys.sort();
+        keys.dedup();
+        assert_eq!(keys.len(), 2, "重载方法必须有不同的 MethodKey");
+    }
+
+    #[test]
+    fn imports_and_call_sites_extracted() {
+        let program = parse_src(
+            "import java.util.List; class C { void m() { foo(); } void foo() {} }",
+        );
+        assert_eq!(program.imports.len(), 1);
+        assert!(program.imports[0].name.contains("java.util.List"));
+        assert!(
+            program
+                .call_sites
+                .iter()
+                .any(|c| c.method_name == "foo"),
+            "方法体内的调用点应被提取"
+        );
     }
 }

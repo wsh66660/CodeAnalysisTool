@@ -14,6 +14,8 @@ cat-source = { path = "../cat-source" }
 cat-parser = { path = "../cat-parser" }
 cat-java = { path = "../cat-java" }
 cat-storage = { path = "../cat-storage" }
+cat-callgraph = { path = "../cat-callgraph" }
+cat-graph = { path = "../cat-graph" }
 clap.workspace = true
 anyhow.workspace = true
 tokio.workspace = true

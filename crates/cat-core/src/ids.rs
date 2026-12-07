@@ -26,6 +26,12 @@ macro_rules! string_id {
                 Self(value)
             }
         }
+
+        impl From<&str> for $name {
+            fn from(value: &str) -> Self {
+                Self(value.to_string())
+            }
+        }
     };
 }
 

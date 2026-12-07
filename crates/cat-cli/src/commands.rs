@@ -57,4 +57,16 @@ pub enum QueryCommands {
         #[arg(long, default_value = "./data/code-analysis.db")]
         db: String,
     },
+    /// 查询方法的调用边（CALLS）。
+    CallGraph {
+        #[arg(long)]
+        project_id: String,
+        #[arg(long)]
+        revision: String,
+        /// 方法全限定名或其中片段。
+        #[arg(long)]
+        function: String,
+        #[arg(long, default_value = "./data/code-analysis.db")]
+        db: String,
+    },
 }

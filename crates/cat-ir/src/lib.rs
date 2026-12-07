@@ -6,6 +6,7 @@
 pub mod edge;
 pub mod location;
 pub mod program;
+pub mod signature;
 pub mod symbol;
 
 pub use edge::{CallEdgeMeta, Confidence, DispatchType, EdgeKind, IrEdge, IrNode, IrNodeKind};
