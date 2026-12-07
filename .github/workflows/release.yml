@@ -48,14 +48,14 @@ jobs:
         with:
           targets: ${{ matrix.target }}
 
-      # aarch64 Linux 交叉编译需要 zig（musl 静态链接）
+      # musl 静态目标需要 zig 提供交叉 C 编译器（sqlx 内嵌 sqlite3）
       - uses: taiki-e/install-action@v2
-        if: matrix.target == 'aarch64-unknown-linux-musl'
+        if: endsWith(matrix.target, '-musl')
         with:
           tool: cargo-zigbuild
 
       - name: Install zig
-        if: matrix.target == 'aarch64-unknown-linux-musl'
+        if: endsWith(matrix.target, '-musl')
         shell: bash
         run: |
           curl -fL https://ziglang.org/download/0.17.0/zig-x86_64-linux-0.17.0.tar.xz -o zig.tar.xz
@@ -67,7 +67,7 @@ jobs:
       - name: Build
         shell: bash
         run: |
-          if [ "${{ matrix.target }}" = "aarch64-unknown-linux-musl" ]; then
+          if [ "${{ matrix.target }}" = "x86_64-unknown-linux-musl" ] || [ "${{ matrix.target }}" = "aarch64-unknown-linux-musl" ]; then
             cargo zigbuild --release --target ${{ matrix.target }} --package cat-cli
           else
             cargo build --release --target ${{ matrix.target }} --package cat-cli
