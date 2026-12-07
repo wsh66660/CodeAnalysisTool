@@ -60,7 +60,7 @@ pub fn compute_scope(
         .map(|m| (m.key.0.as_str(), m))
         .collect();
 
-    let mut frontier: Vec<MethodKey> = scope.target_methods.clone();
+    let frontier: Vec<MethodKey> = scope.target_methods.clone();
 
     // 目标方法本身
     for key in &frontier {
@@ -75,9 +75,7 @@ pub fn compute_scope(
     // 正向：目标方法解析出的调用目标
     if scope.callees {
         for site in resolved {
-            if scope.target_methods.contains(&site.caller)
-                && !site.resolved_targets.is_empty()
-            {
+            if scope.target_methods.contains(&site.caller) && !site.resolved_targets.is_empty() {
                 for t in &site.resolved_targets {
                     if result.methods.insert(t.clone()) {
                         if let Some(m) = method_by_key.get(t.0.as_str()) {
@@ -91,11 +89,8 @@ pub fn compute_scope(
 
     // 反向：谁调用了目标方法（调用者及其文件）
     if scope.callers {
-        let target_set: BTreeSet<&str> = scope
-            .target_methods
-            .iter()
-            .map(|k| k.0.as_str())
-            .collect();
+        let target_set: BTreeSet<&str> =
+            scope.target_methods.iter().map(|k| k.0.as_str()).collect();
         for site in resolved {
             if site.resolved_targets.is_empty() {
                 continue;
@@ -104,11 +99,9 @@ pub fn compute_scope(
                 .resolved_targets
                 .iter()
                 .any(|t| target_set.contains(t.0.as_str()));
-            if is_caller {
-                if result.methods.insert(site.caller.clone()) {
-                    if let Some(m) = method_by_key.get(site.caller.0.as_str()) {
-                        result.files.insert(m.location.file_path.clone());
-                    }
+            if is_caller && result.methods.insert(site.caller.clone()) {
+                if let Some(m) = method_by_key.get(site.caller.0.as_str()) {
+                    result.files.insert(m.location.file_path.clone());
                 }
             }
         }
@@ -118,9 +111,13 @@ pub fn compute_scope(
     if let Some(max) = scope.max_files {
         if result.files.len() > max as usize {
             result.files.clear();
-            result
-                .files
-                .extend(scope.target_methods.iter().take(max as usize).map(|_| String::new()));
+            result.files.extend(
+                scope
+                    .target_methods
+                    .iter()
+                    .take(max as usize)
+                    .map(|_| String::new()),
+            );
             result.completeness.budget_exceeded = true;
         }
     }
@@ -129,8 +126,8 @@ pub fn compute_scope(
         result.completeness.truncated_paths = (result.files.len() - budget.max_files) as u64;
     }
 
-    result.completeness.complete = !result.completeness.budget_exceeded
-        && result.completeness.unresolved_symbols.is_empty();
+    result.completeness.complete =
+        !result.completeness.budget_exceeded && result.completeness.unresolved_symbols.is_empty();
     if !result.completeness.complete && result.completeness.reasons.is_empty() {
         if result.completeness.budget_exceeded {
             result
@@ -162,7 +159,7 @@ mod tests {
         "#;
         cat_java_parse(&mut program, src);
 
-        let resolved = cat_callgraph_resolve(&mut program);
+        let resolved = cat_callgraph_resolve(&program);
         let target = program
             .methods
             .iter()
@@ -176,7 +173,7 @@ mod tests {
             ..Default::default()
         };
         let result = compute_scope(&program, &resolved, &scope, &AnalysisBudget::default());
-        assert!(result.files.len() >= 1);
+        assert!(!result.files.is_empty());
         assert!(result.completeness.complete);
     }
 

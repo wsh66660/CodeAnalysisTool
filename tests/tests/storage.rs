@@ -8,7 +8,9 @@ use cat_storage::SqliteRepository;
 async fn connect_unique(name: &str) -> (SqliteRepository, std::path::PathBuf) {
     let dir = std::env::temp_dir().join(format!("cat-tests-storage-{name}"));
     let _ = std::fs::remove_file(&dir);
-    let repo = SqliteRepository::connect_path(dir.to_str().unwrap()).await.unwrap();
+    let repo = SqliteRepository::connect_path(dir.to_str().unwrap())
+        .await
+        .unwrap();
     (repo, dir)
 }
 
@@ -68,7 +70,9 @@ async fn duplicate_scan_is_idempotent() {
 async fn file_hashes_roundtrip_and_incremental_copy() {
     let (repo, _dir) = connect_unique("incremental").await;
     repo.upsert_project("p1", "p1", "java").await.unwrap();
-    repo.create_version("vbase", "p1", "r1", None).await.unwrap();
+    repo.create_version("vbase", "p1", "r1", None)
+        .await
+        .unwrap();
 
     let program = sample_program("p1", "r1");
     repo.save_program("vbase", &program, "READY").await.unwrap();
@@ -84,7 +88,9 @@ async fn file_hashes_roundtrip_and_incremental_copy() {
     .unwrap();
 
     // 增量版本：复制基线符号与哈希
-    repo.create_version("vnew", "p1", "r2", Some("r1")).await.unwrap();
+    repo.create_version("vnew", "p1", "r2", Some("r1"))
+        .await
+        .unwrap();
     repo.copy_symbols("p1", "vbase", "vnew").await.unwrap();
     repo.copy_graph_edges("p1", "vbase", "vnew").await.unwrap();
     repo.save_file_hashes("p1", "vnew", &[("a.java".into(), "hash-a-new".into())])

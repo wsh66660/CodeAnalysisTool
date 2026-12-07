@@ -5,7 +5,7 @@
 //! 目前按顺序流处理，不猜测异常边。
 
 use cat_core::CatResult;
-use cat_parser::{field_text, to_location, parse_java};
+use cat_parser::{field_text, parse_java, to_location};
 use std::fmt;
 
 /// CFG 边类型（设计文档 7.5 节）。
@@ -55,7 +55,10 @@ impl ControlFlowGraph {
         let mut out = format!("digraph \"{}\" {{\n  entry;\n  exit;\n", self.method);
         for b in &self.blocks {
             let label = b.instructions.join("\\n");
-            out.push_str(&format!("  block_{} [label=\"B{}\\n{}\"][n];\n", b.id, b.id, label));
+            out.push_str(&format!(
+                "  block_{} [label=\"B{}\\n{}\"][n];\n",
+                b.id, b.id, label
+            ));
         }
         for b in &self.blocks {
             for (succ, kind) in &b.successors {
@@ -79,7 +82,6 @@ pub fn build_cfg(file_path: &str, source: &str, method_name: &str) -> CatResult<
 
     let mut builder = Builder {
         source,
-        file_path,
         blocks: Vec::new(),
         method: method_name.to_string(),
     };
@@ -99,7 +101,6 @@ const EXIT_SENTINEL: usize = usize::MAX;
 
 struct Builder<'a> {
     source: &'a str,
-    file_path: &'a str,
     blocks: Vec<BasicBlock>,
     method: String,
 }
@@ -134,11 +135,7 @@ impl<'a> Builder<'a> {
 
     /// 把语句序列接在 `entry` 之后，返回新的出口块。
     /// 采用"当前块"指针的方式处理分支汇合。
-    fn build_seq(
-        &mut self,
-        node: tree_sitter::Node<'_>,
-        entry: usize,
-    ) -> usize {
+    fn build_seq(&mut self, node: tree_sitter::Node<'_>, entry: usize) -> usize {
         let mut current = entry;
         for child in cursor_children(node) {
             current = self.build_stmt(child, current);
@@ -172,16 +169,13 @@ impl<'a> Builder<'a> {
                 }
                 merge
             }
-            "while_statement" | "for_statement" | "enhanced_for_statement"
-            | "do_statement" => {
+            "while_statement" | "for_statement" | "enhanced_for_statement" | "do_statement" => {
                 let cond = stmt_text(node, self.source);
                 self.add_stmt(entry, format!("loop {cond}"));
                 let body = self.new_block();
                 self.edge(entry, body, FlowKind::TrueBranch);
                 let body_node = node.child_by_field_name("body");
-                let body_end = body_node
-                    .map(|b| self.build_stmt(b, body))
-                    .unwrap_or(body);
+                let body_end = body_node.map(|b| self.build_stmt(b, body)).unwrap_or(body);
                 // 回边与出口
                 self.edge(body_end, entry, FlowKind::Normal);
                 let exit = self.new_block();
@@ -201,7 +195,7 @@ impl<'a> Builder<'a> {
             "try_statement" => {
                 // try body 的块范围 [try_entry..end) 向每个 catch 建异常边
                 self.add_stmt(entry, "try".to_string());
-                let start = self.blocks.len();
+                let _start = self.blocks.len();
                 let body = node.child_by_field_name("block");
                 let mut current = entry;
                 if let Some(b) = body {
@@ -249,16 +243,11 @@ impl<'a> Builder<'a> {
                 }
                 merge
             }
-            "block" => {
-                self.build_seq(node, entry)
-            }
+            "block" => self.build_seq(node, entry),
             _ => {
                 let text = stmt_text(node, self.source);
                 // 跳过空语句与孤立括号
-                if !text.trim().is_empty()
-                    && text.trim() != "{"
-                    && text.trim() != "}"
-                {
+                if !text.trim().is_empty() && text.trim() != "{" && text.trim() != "}" {
                     self.add_stmt(entry, text);
                 }
                 entry
@@ -266,10 +255,7 @@ impl<'a> Builder<'a> {
         }
     }
 
-    fn exit_block(&mut self) -> usize {
-        // exit 块固定为最后一个预留位置，在 finish() 中生成
-        usize::MAX
-    }    fn finish(mut self) -> ControlFlowGraph {
+    fn finish(mut self) -> ControlFlowGraph {
         let exit = self.blocks.len();
         self.blocks.push(BasicBlock {
             id: exit,
@@ -391,9 +377,9 @@ mod tests {
             "try body 到 catch 应存在 EXCEPTION 边"
         );
         // catch 块正常结束后应汇合到后续流
-        assert!(cfg.blocks.iter().any(|b| b
-            .successors
+        assert!(cfg
+            .blocks
             .iter()
-            .any(|(_, k)| *k == FlowKind::Normal)));
+            .any(|b| b.successors.iter().any(|(_, k)| *k == FlowKind::Normal)));
     }
 }

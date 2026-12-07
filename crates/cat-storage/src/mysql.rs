@@ -67,12 +67,10 @@ impl MysqlRepository {
         .execute(&self.pool)
         .await
         .map_err(db)?;
-        sqlx::query(
-            "CREATE INDEX idx_symbols_qname ON symbols (qualified_name(191))",
-        )
-        .execute(&self.pool)
-        .await
-        .map_err(db)?;
+        sqlx::query("CREATE INDEX idx_symbols_qname ON symbols (qualified_name(191))")
+            .execute(&self.pool)
+            .await
+            .map_err(db)?;
         sqlx::query(
             "CREATE TABLE IF NOT EXISTS graph_edges (
                 id VARCHAR(255) NOT NULL,

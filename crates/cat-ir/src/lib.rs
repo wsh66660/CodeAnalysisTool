@@ -9,7 +9,11 @@ pub mod program;
 pub mod signature;
 pub mod symbol;
 
-pub use edge::{CallEdgeMeta, Confidence, DispatchType, EdgeKind, FieldAccessKind, IrEdge, IrNode, IrNodeKind};
+pub use edge::{
+    CallEdgeMeta, Confidence, DispatchType, EdgeKind, FieldAccessKind, IrEdge, IrNode, IrNodeKind,
+};
 pub use location::SourceLocation;
-pub use program::{CallSite, FieldAccess, ImportInfo, MethodInfo, ParameterInfo, Program, TypeInfo};
+pub use program::{
+    CallSite, FieldAccess, ImportInfo, MethodInfo, ParameterInfo, Program, TypeInfo, VarPointsTo,
+};
 pub use symbol::{Symbol, SymbolKind};

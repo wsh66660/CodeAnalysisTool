@@ -6,16 +6,14 @@
 //! - 接收者是大写开头的类型名 → 静态调用，直接匹配该类型；
 //! - 无法解析时记录 unresolved，不猜测唯一目标。
 
-use cat_core::MethodKey;
 use cat_graph::{Edge, Graph};
-use cat_ir::{CallSite, DispatchType, Program};
-use std::collections::HashMap;
+use cat_ir::Program;
 
 pub mod cha_support;
 pub mod rta;
 
-use cha_support::{is_subtype, owner_of, simple_name};
 pub use cha_support::ResolveOutput;
+use cha_support::{owner_of, simple_name};
 
 pub fn resolve(program: &Program) -> ResolveOutput {
     // 语义解析统一由 cat-symbol 提供（类型层次、字段类型、方法绑定）
@@ -25,45 +23,36 @@ pub fn resolve(program: &Program) -> ResolveOutput {
     let mut call_sites = program.call_sites.clone();
 
     for site in &mut call_sites {
-        let mut targets: Vec<MethodKey> = Vec::new();
         let receiver_type: Option<String> = match &site.receiver {
             None => None,
             Some(recv) => {
                 // 字段名 → 查声明类型；大写开头 → 类型名本身
                 let owner_name = simple_name(owner_of(&site.caller)).to_string();
-                resolver
-                    .field_type(&owner_name, recv)
-                    .or_else(|| {
-                        if recv.chars().next().is_some_and(|c| c.is_uppercase()) {
-                            Some(recv.clone())
-                        } else {
-                            None
-                        }
-                    })
+                resolver.field_type(&owner_name, recv).or_else(|| {
+                    if recv.chars().next().is_some_and(|c| c.is_uppercase()) {
+                        Some(recv.clone())
+                    } else {
+                        None
+                    }
+                })
             }
         };
 
-        match receiver_type.as_deref() {
+        let targets = match receiver_type.as_deref() {
             // receiver 为 None：同类方法（含继承重写由子类型解析覆盖）
             None => {
                 let owner = simple_name(owner_of(&site.caller));
-                targets = resolver.methods_named(owner, &site.method_name);
+                resolver.methods_named(owner, &site.method_name)
             }
-            Some(ty) => {
-                // CHA：目标类型及其全部子类型中同名方法都是候选
-                targets = resolver.candidates_in_hierarchy(ty, &site.method_name);
-            }
-        }
+            // CHA：目标类型及其全部子类型中同名方法都是候选
+            Some(ty) => resolver.candidates_in_hierarchy(ty, &site.method_name),
+        };
 
         if targets.is_empty() {
             unresolved += 1;
         } else {
             for t in &targets {
-                graph.add_edge(Edge::new(
-                    site.caller.0.clone(),
-                    t.0.clone(),
-                    "CALLS",
-                ));
+                graph.add_edge(Edge::new(site.caller.0.clone(), t.0.clone(), "CALLS"));
             }
         }
         site.resolved_targets = targets;

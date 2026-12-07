@@ -133,14 +133,12 @@ pub fn to_sarif(diagnostics: &[Diagnostic]) -> CatResult<String> {
                 .collect(),
         }],
     };
-    serde_json::to_string_pretty(&report)
-        .map_err(|e| cat_core::CatError::Json(e.to_string()))
+    serde_json::to_string_pretty(&report).map_err(|e| cat_core::CatError::Json(e.to_string()))
 }
 
 /// 将诊断列表序列化为普通 JSON 字符串。
 pub fn to_json(diagnostics: &[Diagnostic]) -> CatResult<String> {
-    serde_json::to_string_pretty(diagnostics)
-        .map_err(|e| cat_core::CatError::Json(e.to_string()))
+    serde_json::to_string_pretty(diagnostics).map_err(|e| cat_core::CatError::Json(e.to_string()))
 }
 
 #[cfg(test)]

@@ -6,10 +6,10 @@
 
 use cat_core::MethodKey;
 use cat_graph::{Edge, Graph};
-use cat_ir::{CallSite, DispatchType, Program};
+use cat_ir::{DispatchType, Program};
 use std::collections::BTreeSet;
 
-use crate::cha_support::{is_subtype, owner_of, simple_name, ResolveOutput};
+use crate::cha_support::{owner_of, simple_name};
 
 /// 从构造器调用点收集实例化类型集合（简单类型名）。
 pub fn instantiated_types(program: &Program) -> BTreeSet<String> {
@@ -41,24 +41,29 @@ pub fn resolve(program: &Program) -> crate::cha_support::ResolveOutput {
         let receiver_type: Option<String> = match &site.receiver {
             None => None,
             Some(recv) => {
+                // Points-to 优先：局部变量若被 new 赋值，直接取其实例化类型
+                let p2t = program
+                    .var_points_to
+                    .iter()
+                    .find(|p| p.caller == site.caller && p.var == *recv)
+                    .map(|p| p.type_name.clone());
                 let owner_name = cat_symbol::simple_name(owner_of(&site.caller)).to_string();
-                resolver
-                    .field_type(&owner_name, recv)
-                    .or_else(|| {
+                p2t.or_else(|| {
+                    resolver.field_type(&owner_name, recv).or_else(|| {
                         if recv.chars().next().is_some_and(|c| c.is_uppercase()) {
                             Some(recv.clone())
                         } else {
                             None
                         }
                     })
+                })
             }
         };
 
-        let mut targets: Vec<MethodKey> = Vec::new();
-        match receiver_type.as_deref() {
+        let targets: Vec<MethodKey> = match receiver_type.as_deref() {
             None => {
                 let owner = cat_symbol::simple_name(owner_of(&site.caller));
-                targets = resolver.methods_named(owner, &site.method_name);
+                resolver.methods_named(owner, &site.method_name)
             }
             Some(ty) => {
                 // RTA 过滤：目标类型必须被实例化
@@ -73,12 +78,12 @@ pub fn resolve(program: &Program) -> crate::cha_support::ResolveOutput {
                             .split('#')
                             .next()
                             .unwrap_or("");
-                        instantiated.contains(&cat_symbol::simple_name(owner).to_string())
+                        instantiated.contains(cat_symbol::simple_name(owner))
                     });
                 }
-                targets = candidates;
+                candidates
             }
-        }
+        };
 
         if targets.is_empty() {
             unresolved += 1;
@@ -97,20 +102,10 @@ pub fn resolve(program: &Program) -> crate::cha_support::ResolveOutput {
     }
 }
 
-fn normalize(ty: &str) -> String {
-    ty.trim()
-        .split('<')
-        .next()
-        .unwrap_or(ty)
-        .trim()
-        .to_string()
-}
-
-use std::collections::HashMap;
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cha_support::ResolveOutput;
 
     /// 只实例化了一个实现类时，RTA 应把调用目标缩小到该实现。
     #[test]

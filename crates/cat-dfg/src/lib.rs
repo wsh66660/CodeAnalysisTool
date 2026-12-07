@@ -53,7 +53,11 @@ fn def_of(stmt: &str) -> Option<String> {
                 .unwrap_or("")
                 .trim_start_matches("this.")
                 .to_string();
-            if name.chars().next().is_some_and(|c| c.is_alphabetic() || c == '_') {
+            if name
+                .chars()
+                .next()
+                .is_some_and(|c| c.is_alphabetic() || c == '_')
+            {
                 return Some(name);
             }
             return None;
@@ -65,9 +69,8 @@ fn def_of(stmt: &str) -> Option<String> {
 /// 提取语句中变量使用的近似集合：所有非关键字、非方法调用的标识符。
 fn uses_of(stmt: &str) -> BTreeSet<String> {
     const KEYWORDS: &[&str] = &[
-        "if", "else", "while", "for", "return", "new", "null", "true", "false",
-        "this", "int", "long", "double", "float", "boolean", "char", "byte",
-        "short", "void", "String", "var",
+        "if", "else", "while", "for", "return", "new", "null", "true", "false", "this", "int",
+        "long", "double", "float", "boolean", "char", "byte", "short", "void", "String", "var",
     ];
     let mut uses = BTreeSet::new();
     let mut i = 0usize;
@@ -103,7 +106,11 @@ pub fn analyze(cfg: &ControlFlowGraph) -> DefUse {
         for (i, instr) in block.instructions.iter().enumerate() {
             let pos = format!("B{}:{}", block.id, i);
             if let Some(var) = def_of(instr) {
-                result.defs.entry(var.clone()).or_default().push(pos.clone());
+                result
+                    .defs
+                    .entry(var.clone())
+                    .or_default()
+                    .push(pos.clone());
                 def_blocks.entry(var).or_default().push(block.id);
             }
             for var in uses_of(instr) {
@@ -120,7 +127,9 @@ pub fn analyze(cfg: &ControlFlowGraph) -> DefUse {
     // 块级正向可达：def 所在块可达的块中使用同变量 → def-use 边
     for (var, blocks) in &def_blocks {
         let uses_in = use_blocks.get(var);
-        let Some(use_blocks_var) = uses_in else { continue };
+        let Some(use_blocks_var) = uses_in else {
+            continue;
+        };
         let mut reachable: BTreeSet<usize> = BTreeSet::new();
         for b in blocks {
             for block in &cfg.blocks {
@@ -166,9 +175,9 @@ pub fn analyze(cfg: &ControlFlowGraph) -> DefUse {
     result.flows_to.sort_by(|a, b| {
         (&a.variable, &a.def_at, &a.use_at).cmp(&(&b.variable, &b.def_at, &b.use_at))
     });
-    result.flows_to.dedup_by(|a, b| {
-        a.variable == b.variable && a.def_at == b.def_at && a.use_at == b.use_at
-    });
+    result
+        .flows_to
+        .dedup_by(|a, b| a.variable == b.variable && a.def_at == b.def_at && a.use_at == b.use_at);
     result
 }
 

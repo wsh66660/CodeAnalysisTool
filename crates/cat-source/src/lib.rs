@@ -8,6 +8,6 @@ pub mod resolver;
 
 pub use cache::ContentCache;
 pub use hybrid::HybridSourceResolver;
-pub use local::{LocalSourceResolver, collect_files};
+pub use local::{collect_files, LocalSourceResolver};
 pub use remote::{BatchResolveResult, RemoteSourceResolver, SourceFetchError};
 pub use resolver::{FetchBudget, SourceFile, SourceRequest, SourceResolver};

@@ -46,12 +46,17 @@ impl HybridSourceResolver {
     }
 
     async fn resolve_one(&self, request: &SourceRequest) -> CatResult<SourceFile> {
-        // 1. 本地工作区  2. 本地缓存
-        if let Ok(file) = self.local.resolve(request.clone()).await {
-            return Ok(file);
+        // 1. 本地工作区：仅允许"不存在"回退；权限/编码/IO 错误直接上抛
+        match self.local.resolve(request.clone()).await {
+            Ok(file) => return Ok(file),
+            Err(cat_core::CatError::SourceNotFound(_)) => {}
+            Err(other) => return Err(other),
         }
-        if let Ok(file) = self.resolve_cached(request).await {
-            return Ok(file);
+        // 2. 本地缓存
+        match self.resolve_cached(request).await {
+            Ok(file) => return Ok(file),
+            Err(cat_core::CatError::SourceNotFound(_)) => {}
+            Err(other) => return Err(other),
         }
         // 3. 远程单个获取并写缓存
         let remote = self
@@ -72,17 +77,24 @@ impl SourceResolver for HybridSourceResolver {
         self.resolve_one(&request).await
     }
 
-    async fn resolve_batch(
-        &self,
-        requests: Vec<SourceRequest>,
-    ) -> CatResult<Vec<SourceFile>> {
+    async fn resolve_batch(&self, requests: Vec<SourceRequest>) -> CatResult<Vec<SourceFile>> {
         let mut files = Vec::with_capacity(requests.len());
         let mut missing: Vec<SourceRequest> = Vec::new();
 
         // 1. 逐个尝试本地（工作区 + 缓存）
+        // 权限/编码/IO 等硬错误直接上抛，不得静默吞掉
         for request in &requests {
-            let local_ok = self.local.resolve(request.clone()).await.ok();
-            match local_ok.or(self.resolve_cached(request).await.ok()) {
+            let local_result = match self.local.resolve(request.clone()).await {
+                Ok(file) => Some(file),
+                Err(cat_core::CatError::SourceNotFound(_)) => None,
+                Err(other) => return Err(other),
+            };
+            let cached_result = match self.resolve_cached(request).await {
+                Ok(file) => Some(file),
+                Err(cat_core::CatError::SourceNotFound(_)) => None,
+                Err(other) => return Err(other),
+            };
+            match local_result.or(cached_result) {
                 Some(file) => files.push(file),
                 None => missing.push(request.clone()),
             }
@@ -93,9 +105,7 @@ impl SourceResolver for HybridSourceResolver {
             let remote = self
                 .remote
                 .as_ref()
-                .ok_or_else(|| {
-                    cat_core::CatError::SourceNotFound(missing[0].path.clone())
-                })?;
+                .ok_or_else(|| cat_core::CatError::SourceNotFound(missing[0].path.clone()))?;
             let batch = remote.fetch_batch(&missing).await?;
             for file in batch.files {
                 self.cache
@@ -111,5 +121,56 @@ impl SourceResolver for HybridSourceResolver {
             }
         }
         Ok(files)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 非 UTF-8 文件的本地硬错误必须上抛，而不是静默回退到远程。
+    #[tokio::test]
+    async fn hard_local_error_propagates() {
+        let dir = std::env::temp_dir().join("cat-source-hybrid-test");
+        tokio::fs::create_dir_all(&dir).await.unwrap();
+        tokio::fs::write(dir.join("Bad.java"), [0x25, 0xE2, 0x82, 0xFF])
+            .await
+            .unwrap();
+
+        let resolver = HybridSourceResolver::new(&dir, &dir, None);
+        let result = resolver
+            .resolve(SourceRequest {
+                project_id: "t".into(),
+                revision: "t".into(),
+                path: "Bad.java".into(),
+            })
+            .await;
+
+        match result {
+            Err(cat_core::CatError::Config(msg)) => {
+                assert!(msg.contains("not valid utf-8"), "应为编码错误：{msg}");
+            }
+            other => panic!("非 UTF-8 错误应上抛，实际: {other:?}"),
+        }
+        tokio::fs::remove_dir_all(&dir).await.unwrap();
+    }
+
+    /// 文件不存在才允许回退（无远程时最终报 SourceNotFound）。
+    #[tokio::test]
+    async fn missing_file_falls_back_and_reports() {
+        let dir = std::env::temp_dir().join("cat-source-hybrid-missing");
+        tokio::fs::create_dir_all(&dir).await.unwrap();
+
+        let resolver = HybridSourceResolver::new(&dir, &dir, None);
+        let result = resolver
+            .resolve(SourceRequest {
+                project_id: "t".into(),
+                revision: "t".into(),
+                path: "Absent.java".into(),
+            })
+            .await;
+
+        assert!(matches!(result, Err(cat_core::CatError::SourceNotFound(_))));
+        tokio::fs::remove_dir_all(&dir).await.unwrap();
     }
 }

@@ -2,11 +2,23 @@
 
 从《优化建议.md》提取的全部优化项。已完成项附修改文件与验证方式。
 
+# OPTIMIZATION_CHECKLIST
+
+第一轮清单来自《优化建议.md》（O1–O23，已全部完成）。本轮新增项来自《优化建议2.md》（O24 起）。
+
 ## 待完成
 
 （无）
 
 ## 已完成
+
+- [x] O24: CI 工程一致性 —— ci.yml（check/test/clippy -D warnings/fmt）+ 清理全部 clippy 告警 | 修改文件: .github/workflows/ci.yml, cat-parser, cat-java, cat-callgraph, cat-cfg, cat-taint, cat-dfg, cat-cli 多处 | 验证方式: `cargo clippy --workspace --all-targets -- -D warnings` 全绿 + `cargo fmt --all -- --check` 无差异 + 37 个测试通过
+- [x] O25: 版本 ID 改用 SHA-256（去除 DefaultHasher，使用 revision 的稳定哈希前 16 位） | 修改文件: cat-cli/src/main.rs | 验证方式: 冒烟测试 scan 输出 versionId `v-6ca13d52ca70c883` 且符号查询正常
+- [x] O26: Hybrid 错误分类 —— 非 SourceNotFound 的本地硬错误（权限/编码/IO）直接上抛，不静默回退 | 修改文件: cat-source/src/hybrid.rs | 验证方式: 单元测试 hard_local_error_propagates / missing_file_falls_back_and_reports 通过
+- [x] O27: Remote API 严格协议 —— deny_unknown_fields + 移除字段 default，缺失字段反序列化即失败 | 修改文件: cat-source/src/remote.rs | 验证方式: `cargo test -p cat-source` 通过
+- [x] O28: Points-to Analysis（类型集合传播起步）—— 前端提取 `var = new T(...)` 指向关系，RTA receiver 类型优先使用指向集合 | 修改文件: cat-ir/src/program.rs, cat-java/src/frontend.rs, cat-callgraph/src/rta.rs, cat-ir/src/lib.rs | 验证方式: `cargo test -p cat-callgraph` 2 个测试通过
+- [x] O29: 对象字段级 DFG 基础 —— getter/setter 语义流（ParamToField / FieldToReturn） | 修改文件: cat-slicing/src/{lib.rs,object_fields.rs}, cat-slicing/Cargo.toml | 验证方式: `cargo test -p cat-slicing` setter_flow_and_getter_flow 等 4 个测试通过
+- [x] O30: TaintConfidence 置信度区分 —— Confirmed/Possible/Unknown；多候选动态分派降为 Possible，预算耗尽降为 Unknown | 修改文件: cat-taint/src/lib.rs | 验证方式: `cargo test -p cat-taint` source_to_sink_via_parameter 通过
 
 - [x] O17: CLI 补全 —— project list/status 命令（analyze taint、slice、query cfg/dataflow/callgraph/symbols 已有） | 修改文件: cat-cli/src/commands.rs, cat-cli/src/main.rs, cat-storage/src/lib.rs | 验证方式: 冒烟测试 project list 输出项目 JSON、project status 输出版本列表 + 63 符号/7 调用边统计
 - [x] O18: cat-symbol 独立 crate —— TypeResolver 统一类型层次/字段类型/方法绑定，cat-callgraph CHA/RTA 重构为调用它 | 修改文件: crates/cat-symbol/src/lib.rs, crates/cat-callgraph/src/{lib.rs,rta.rs} | 验证方式: cat-symbol 单元测试通过 + cat-callgraph 2 个测试通过
@@ -38,7 +50,7 @@
 
 ## 本轮验证记录
 
-- a) 本轮修改文件：O17 —— `cat-cli/src/{commands.rs,main.rs}`（project list/status 命令）、`cat-storage/src/lib.rs`（list_projects/project_status 查询）；O18 —— 新建 `crates/cat-symbol/src/lib.rs`（TypeResolver），`cat-callgraph/src/{lib.rs,rta.rs}` 重构为调用 TypeResolver；O19 —— `cat-cli/src/{main.rs,commands.rs}`（--git-diff、parse_name_status_diff）、`cat-storage/src/lib.rs`（get_method_keys_for_files/delete_edges_for_method_prefixes）；O22 —— `cat-ir/src/{program.rs,edge.rs}`（FieldAccess）、`cat-java/src/frontend.rs`（字段读写提取）、`cat-dfg/src/ssa.rs`（SSA 版本化）、`cat-cli/src/main.rs`（FIELD 边持久化）；O23 —— `cat-ir/src/program.rs`（TypeInfo.annotations）、`cat-java/src/frontend.rs`（注解提取）、`cat-symbol/src/lib.rs`（is_spring_bean/field_type_or_injection）。
-- b) 验证结果：O17 —— 冒烟 `project list` 输出项目 JSON、`project status` 输出 1 个 READY 版本 + 63 符号/7 调用边；O18 —— `cargo test -p cat-symbol`（hierarchy_and_field_types_resolved）与 `-p cat-callgraph`（CHA 2 候选/RTA 收窄 1）全部通过；O19 —— 冒烟 git-diff 增量扫描识别 1 changed/11 unchanged，UserDao 符号重解析成功；O22 —— cat-dfg 单元测试 multiple_defs_get_incrementing_versions 通过（x0/x1 版本递增）；O23 —— cat-symbol 单元测试 spring_bean_annotations_and_injection_binding 通过；最终 `cargo test --workspace` 全绿（TESTS_EXIT:0）。
-- c) 跳过的条目：无。本轮按编号顺序依次完成了 O17、O18、O19、O22、O23；O14 在上一轮完成。"待完成"条目数量为 0。
-- 注：O14 集成测试（11 个测试）为上一轮交付，本轮已随全量测试回归验证；O19 的 Git Diff 解析针对 `git diff --name-status` 输出文件，仓库内 Git 对象直连留待后续。
+- a) 本轮修改文件：O24 —— 新增 `.github/workflows/ci.yml`（check/test/clippy -D warnings/fmt），清理 8 个 crate 的全部 clippy 告警（未使用导入、死代码、冗余绑定）；O25 —— `cat-cli/src/main.rs` uuid_like 改为 SHA-256（删除 DefaultHasher）；O26 —— `cat-source/src/hybrid.rs` 错误分类（非 SourceNotFound 的硬错误直接上抛）；O27 —— `cat-source/src/remote.rs` 严格协议（deny_unknown_fields、移除 default 字段）；O28 —— `cat-ir/src/program.rs`（VarPointsTo）、`cat-java/src/frontend.rs`（var = new 提取）、`cat-callgraph/src/rta.rs`（指向集合优先收窄）；O29 —— 新建 `cat-slicing/src/object_fields.rs`（getter/setter 语义流）；O30 —— `cat-taint/src/lib.rs`（TaintConfidence 三级置信度）。
+- b) 验证结果：O24 —— `cargo clippy --workspace --all-targets -- -D warnings` 全绿 + `cargo fmt --all -- --check` 无差异；O25 —— 冒烟 scan 输出 `v-6ca13d52ca70c883` 新格式且符号查询正常；O26 —— cat-source 单元测试 hard_local_error_propagates / missing_file_falls_back_and_reports 通过；O27 —— cat-source 测试通过；O28 —— cat-callgraph 2 个测试通过（含 RTA 收窄场景）；O29 —— cat-slicing setter_flow_and_getter_flow 通过；O30 —— cat-taint source_to_sink_via_parameter 通过；最终 `cargo test --workspace` 全绿（TESTS_EXIT:0）。
+- c) 跳过的条目：无。"待完成"条目数量为 0，全部条目已写入"已完成"并附修改文件与验证方式。
+- 注：O14 集成测试（11 个测试）与 O17–O23 记录为前几轮交付，本轮已随全量测试回归验证；O19 的 Git Diff 解析针对 `git diff --name-status` 输出文件，仓库内 Git 对象直连留待后续。

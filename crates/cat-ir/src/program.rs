@@ -58,6 +58,17 @@ pub struct CallSite {
     pub resolved_targets: Vec<MethodKey>,
 }
 
+/// 变量指向关系（Points-to 基础）：`var = new Type(...)`。
+///
+/// 类型集合传播的起点；后续可扩展工厂方法、别名传播。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VarPointsTo {
+    pub caller: MethodKey,
+    pub var: String,
+    pub type_name: String,
+    pub location: SourceLocation,
+}
+
 /// 字段访问：方法体内对字段的读/写（设计文档 8.5 节 FIELD_READ/FIELD_WRITE）。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FieldAccess {
@@ -77,6 +88,7 @@ pub struct Program {
     pub symbols: Vec<Symbol>,
     pub imports: Vec<ImportInfo>,
     pub call_sites: Vec<CallSite>,
+    pub var_points_to: Vec<VarPointsTo>,
     pub field_accesses: Vec<FieldAccess>,
 }
 
@@ -90,6 +102,7 @@ impl Program {
             symbols: Vec::new(),
             imports: Vec::new(),
             call_sites: Vec::new(),
+            var_points_to: Vec::new(),
             field_accesses: Vec::new(),
         }
     }

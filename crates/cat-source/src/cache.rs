@@ -4,7 +4,7 @@
 //! 存储布局：cache/<hash 前 2 位>/<hash>.content，
 //! 相同内容在不同任务、不同版本之间自动复用。
 
-use cat_core::{CatError, CatResult, content_hash};
+use cat_core::{content_hash, CatError, CatResult};
 use std::path::PathBuf;
 
 pub struct ContentCache {
@@ -50,8 +50,7 @@ impl ContentCache {
     }
 
     pub async fn contains(&self, project_id: &str, revision: &str, path: &str) -> bool {
-        self
-            .cache_path(&format!("{project_id}:{revision}:{path}"))
+        self.cache_path(&format!("{project_id}:{revision}:{path}"))
             .is_file()
     }
 }

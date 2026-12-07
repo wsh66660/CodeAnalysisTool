@@ -10,7 +10,9 @@ async fn collect_files_skips_ignored_dirs_and_symlinks() {
     // fixtures 下应有多个 java 文件
     assert!(files.len() >= 6, "应枚举到全部 fixture java 文件");
     assert!(
-        files.iter().all(|f| !f.contains("target/") && !f.contains(".git/")),
+        files
+            .iter()
+            .all(|f| !f.contains("target/") && !f.contains(".git/")),
         "不应包含忽略目录下的文件"
     );
 }
@@ -20,7 +22,9 @@ async fn non_utf8_file_is_rejected() {
     let dir = std::env::temp_dir().join("cat-tests-nonutf8");
     tokio::fs::create_dir_all(&dir).await.unwrap();
     let file = dir.join("Bad.java");
-    tokio::fs::write(&file, [0x25, 0xE2, 0x82, 0xFF, 0x28, 0x29, 0x3B]).await.unwrap();
+    tokio::fs::write(&file, [0x25, 0xE2, 0x82, 0xFF, 0x28, 0x29, 0x3B])
+        .await
+        .unwrap();
 
     let resolver = LocalSourceResolver::new(&dir);
     let result = resolver

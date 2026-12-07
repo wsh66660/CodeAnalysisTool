@@ -78,8 +78,12 @@ impl<'a> TypeResolver<'a> {
     /// 是否为 Spring Bean（类注解含 Spring stereotype）。
     pub fn is_spring_bean(&self, type_simple: &str) -> bool {
         const STEREOTYPES: &[&str] = &[
-            "Component", "Service", "Repository", "Controller",
-            "RestController", "Configuration",
+            "Component",
+            "Service",
+            "Repository",
+            "Controller",
+            "RestController",
+            "Configuration",
         ];
         self.types_by_name
             .get(type_simple)
@@ -113,17 +117,13 @@ impl<'a> TypeResolver<'a> {
     }
 
     /// CHA：类型及其全部子类型中与 `name` 同名的方法键。
-    pub fn candidates_in_hierarchy(
-        &self,
-        base_type: &str,
-        name: &str,
-    ) -> Vec<MethodKey> {
+    pub fn candidates_in_hierarchy(&self, base_type: &str, name: &str) -> Vec<MethodKey> {
         let base = strip_generics(base_type);
         let base_simple = simple_name(&base).to_string();
         let mut targets = Vec::new();
         for (type_name, ms) in &self.methods_of_type {
-            let in_hierarchy = simple_name(type_name) == base_simple
-                || self.is_subtype(type_name, &base);
+            let in_hierarchy =
+                simple_name(type_name) == base_simple || self.is_subtype(type_name, &base);
             if !in_hierarchy {
                 continue;
             }
@@ -179,12 +179,7 @@ pub fn simple_name(ty: &str) -> &str {
 
 /// 去掉泛型实参。
 pub fn strip_generics(ty: &str) -> String {
-    ty.trim()
-        .split('<')
-        .next()
-        .unwrap_or(ty)
-        .trim()
-        .to_string()
+    ty.trim().split('<').next().unwrap_or(ty).trim().to_string()
 }
 
 #[cfg(test)]

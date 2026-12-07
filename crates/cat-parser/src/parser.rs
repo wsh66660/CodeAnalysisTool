@@ -26,11 +26,7 @@ pub fn parse_java(path: &str, source: &str) -> Result<Tree, CatError> {
 }
 
 /// 将 tree-sitter 节点的字节范围转换成统一 SourceLocation。
-pub fn to_location(
-    file_path: &str,
-    source: &[u8],
-    node: &tree_sitter::Node,
-) -> SourceLocation {
+pub fn to_location(file_path: &str, _source: &[u8], node: &tree_sitter::Node) -> SourceLocation {
     let start = node.start_position();
     let end = node.end_position();
     SourceLocation {
@@ -45,10 +41,7 @@ pub fn to_location(
 }
 
 /// 取节点内指定字段的文本。
-pub fn field_text<'a>(
-    source: &'a str,
-    node: tree_sitter::Node<'a>,
-) -> Option<&'a str> {
+pub fn field_text<'a>(source: &'a str, node: tree_sitter::Node<'a>) -> Option<&'a str> {
     node.utf8_text(source.as_bytes()).ok()
 }
 
@@ -65,10 +58,12 @@ impl JavaParser {
     }
 
     pub fn parse(&mut self, path: &str, source: &str) -> Result<Tree, CatError> {
-        self.parser.parse(source, None).ok_or_else(|| CatError::Parse {
-            file: path.to_string(),
-            message: "tree-sitter returned no tree".into(),
-        })
+        self.parser
+            .parse(source, None)
+            .ok_or_else(|| CatError::Parse {
+                file: path.to_string(),
+                message: "tree-sitter returned no tree".into(),
+            })
     }
 }
 

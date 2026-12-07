@@ -68,7 +68,7 @@ pub fn cross_method_edges(program: &Program) -> Vec<CrossMethodEdge> {
                 .unwrap_or_default();
 
             // 实参 i → 形参 i（长度取两者较小值，varargs/重载差异如实截断）
-            for (i, arg) in args.iter().enumerate() {
+            for (i, _arg) in args.iter().enumerate() {
                 let Some(param) = params.get(i) else {
                     break;
                 };
@@ -83,7 +83,10 @@ pub fn cross_method_edges(program: &Program) -> Vec<CrossMethodEdge> {
             edges.push(CrossMethodEdge {
                 kind: CrossEdgeKind::ReturnToCaller,
                 from: slot(target.0.as_str(), "return"),
-                to: slot(site.caller.0.as_str(), &format!("callsite:{}", site.method_name)),
+                to: slot(
+                    site.caller.0.as_str(),
+                    &format!("callsite:{}", site.method_name),
+                ),
             });
         }
     }
@@ -128,15 +131,13 @@ mod tests {
         assert!(
             edges
                 .iter()
-                .any(|e| e.kind == CrossEdgeKind::ParameterToArgument
-                    && e.to.contains("param:id")),
+                .any(|e| e.kind == CrossEdgeKind::ParameterToArgument && e.to.contains("param:id")),
             "实参 1L 应映射到 getUser 的形参 id"
         );
         assert!(
             edges
                 .iter()
-                .any(|e| e.kind == CrossEdgeKind::ReturnToCaller
-                    && e.from.contains("return")),
+                .any(|e| e.kind == CrossEdgeKind::ReturnToCaller && e.from.contains("return")),
             "应存在返回值到调用点的映射边"
         );
     }

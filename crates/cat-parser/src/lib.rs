@@ -2,4 +2,4 @@
 
 pub mod parser;
 
-pub use parser::{JavaParser, field_text, parse_java, to_location};
+pub use parser::{field_text, parse_java, to_location, JavaParser};

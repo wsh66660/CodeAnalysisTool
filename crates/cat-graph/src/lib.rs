@@ -46,8 +46,14 @@ impl Graph {
 
     pub fn add_edge(&mut self, edge: Edge) {
         let idx = self.edges.len();
-        self.out_index.entry(edge.source.clone()).or_default().push(idx);
-        self.in_index.entry(edge.target.clone()).or_default().push(idx);
+        self.out_index
+            .entry(edge.source.clone())
+            .or_default()
+            .push(idx);
+        self.in_index
+            .entry(edge.target.clone())
+            .or_default()
+            .push(idx);
         self.edges.push(edge);
     }
 
@@ -80,11 +86,7 @@ impl Graph {
     }
 
     /// 按边类型过滤出边（例如只取 CALLS）。
-    pub fn out_edges_of_type<'a>(
-        &'a self,
-        id: &NodeId,
-        edge_type: &str,
-    ) -> Vec<&'a Edge> {
+    pub fn out_edges_of_type<'a>(&'a self, id: &NodeId, edge_type: &str) -> Vec<&'a Edge> {
         self.out_edges(id)
             .into_iter()
             .filter(|e| e.edge_type == edge_type)
@@ -92,29 +94,16 @@ impl Graph {
     }
 
     /// 正向可达闭包（BFS）：从 start 出发沿指定边类型可达的所有节点。
-    pub fn reachable_forward(
-        &self,
-        start: &NodeId,
-        edge_type: &str,
-    ) -> Vec<NodeId> {
+    pub fn reachable_forward(&self, start: &NodeId, edge_type: &str) -> Vec<NodeId> {
         self.traverse(start, edge_type, Direction::Forward)
     }
 
     /// 反向可达闭包（BFS）：影响范围分析常用。
-    pub fn reachable_backward(
-        &self,
-        start: &NodeId,
-        edge_type: &str,
-    ) -> Vec<NodeId> {
+    pub fn reachable_backward(&self, start: &NodeId, edge_type: &str) -> Vec<NodeId> {
         self.traverse(start, edge_type, Direction::Backward)
     }
 
-    fn traverse(
-        &self,
-        start: &NodeId,
-        edge_type: &str,
-        direction: Direction,
-    ) -> Vec<NodeId> {
+    fn traverse(&self, start: &NodeId, edge_type: &str, direction: Direction) -> Vec<NodeId> {
         let mut visited = BTreeSet::new();
         let mut queue = VecDeque::from([start.clone()]);
         while let Some(current) = queue.pop_front() {

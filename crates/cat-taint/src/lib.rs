@@ -9,7 +9,7 @@
 //!   不能把因预算未覆盖的路径判为不存在。
 
 use cat_ir::{CallSite, DispatchType, Program};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 /// 方法模式：匹配调用点的方法名（支持通配 *）与可选的类名片段。
 #[derive(Debug, Clone, PartialEq)]
@@ -58,7 +58,10 @@ pub fn builtin_rules() -> Rules {
             MethodPattern::new("Runtime", "exec"),
             MethodPattern::new("ProcessBuilder", "start"),
         ],
-        sanitizers: vec![MethodPattern::new("", "sanitize"), MethodPattern::new("", "escape")],
+        sanitizers: vec![
+            MethodPattern::new("", "sanitize"),
+            MethodPattern::new("", "escape"),
+        ],
     }
 }
 
@@ -67,11 +70,22 @@ pub fn builtin_rules() -> Rules {
 pub struct TaintFinding {
     pub rule: String,
     pub severity: Severity,
+    /// 置信度：Confirmed=明确路径；Possible=传播经过多候选动态分派；
+    /// Unknown=预算耗尽或关键依赖缺失（没有发现不等于不存在漏洞）。
+    pub confidence: TaintConfidence,
     pub method: String,
     pub file: String,
     pub line: u32,
     /// 从 Source 到 Sink 的传播路径（人类可读）。
     pub path: Vec<String>,
+}
+
+/// 分析结果置信度（优化建议2 第 11 节）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+pub enum TaintConfidence {
+    Confirmed,
+    Possible,
+    Unknown,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
@@ -101,6 +115,9 @@ pub struct MethodSource {
     pub lines: Vec<String>,
 }
 
+/// 跨方法参数来源记录：(调用者方法键, 实参变量, 调用点行号)。
+type ParamOrigin = (String, String, u32);
+
 /// 污点传播引擎入口。
 ///
 /// `resolved` 为 CHA 解析后的调用点；`method_sources` 提供各方法的
@@ -121,8 +138,7 @@ pub fn run(
     // 待处理队列：(方法键, 变量名, 路径)
     let mut queue: Vec<(String, String, Vec<String>)> = Vec::new();
     // 跨方法参数映射：方法键 -> (形参名 -> [(调用者方法键, 实参变量, 调用点)])
-    let mut param_sources: BTreeMap<String, BTreeMap<String, Vec<(String, String, u32)>>> =
-        BTreeMap::new();
+    let mut param_sources: BTreeMap<String, BTreeMap<String, Vec<ParamOrigin>>> = BTreeMap::new();
 
     // 预建跨方法映射：调用者实参 -> 被调者形参
     for site in resolved {
@@ -143,7 +159,11 @@ pub fn run(
                             .or_default()
                             .entry(param.name.clone())
                             .or_default()
-                            .push((site.caller.0.clone(), arg.to_string(), site.location.start_line));
+                            .push((
+                                site.caller.0.clone(),
+                                arg.to_string(),
+                                site.location.start_line,
+                            ));
                     }
                 }
             }
@@ -159,14 +179,16 @@ pub fn run(
                 site.method_name, site.location.start_line
             );
         }
-        let is_source = is_source;
         if !is_source {
             continue;
         }
         let caller = site.caller.0.clone();
         let line_text = method_sources
             .get(&caller)
-            .and_then(|s| s.lines.get(site.location.start_line.saturating_sub(1) as usize))
+            .and_then(|s| {
+                s.lines
+                    .get(site.location.start_line.saturating_sub(1) as usize)
+            })
             .cloned()
             .unwrap_or_default();
         if debug {
@@ -195,6 +217,8 @@ pub fn run(
 
     // Worklist 不动点
     let mut findings: Vec<TaintFinding> = Vec::new();
+    // 传播经过多候选动态分派时置 true，置信度降为 Possible
+    let mut multicast = false;
     while let Some((method, var, path)) = queue.pop() {
         if debug {
             eprintln!("taint process: method={method} var={var}");
@@ -226,7 +250,10 @@ pub fn run(
             if let Some(origin_list) = sources.get(&var) {
                 for (caller, arg_var, _line) in origin_list {
                     let mut p = path.clone();
-                    p.push(format!("{}: param {} <- {} {}", method, var, caller, arg_var));
+                    p.push(format!(
+                        "{}: param {} <- {} {}",
+                        method, var, caller, arg_var
+                    ));
                     queue.push((caller.clone(), arg_var.clone(), p));
                 }
             }
@@ -249,6 +276,11 @@ pub fn run(
                     findings.push(TaintFinding {
                         rule: format!("{} -> {}", "Source", sink.method),
                         severity: Severity::Confirmed,
+                        confidence: if multicast {
+                            TaintConfidence::Possible
+                        } else {
+                            TaintConfidence::Confirmed
+                        },
                         method: method.clone(),
                         file: source.file.clone(),
                         line: line_no,
@@ -271,6 +303,10 @@ pub fn run(
                         && site.location.start_line == line_no
                         && site.arguments.iter().any(|a| a.contains(&var))
                     {
+                        // 多候选动态分派会降低路径置信度
+                        if site.resolved_targets.len() > 1 {
+                            multicast = true;
+                        }
                         for target in &site.resolved_targets {
                             if let Some(m) = program.methods.iter().find(|m| m.key == *target) {
                                 for (i, param) in m.parameters.iter().enumerate() {
@@ -299,6 +335,7 @@ pub fn run(
     if incomplete {
         for f in &mut findings {
             f.severity = Severity::Incomplete;
+            f.confidence = TaintConfidence::Unknown;
         }
     }
     (findings, incomplete)
@@ -328,7 +365,11 @@ fn extract_assigned_var(line: &str) -> Option<String> {
         .unwrap_or("")
         .trim_start_matches("this.")
         .to_string();
-    if name.chars().next().is_some_and(|c| c.is_alphabetic() || c == '_') {
+    if name
+        .chars()
+        .next()
+        .is_some_and(|c| c.is_alphabetic() || c == '_')
+    {
         Some(name)
     } else {
         None
@@ -393,10 +434,34 @@ mod tests {
         }
 
         let resolved = program.call_sites.clone();
-        let (findings, incomplete) = run(&program, &resolved, &sources, &builtin_rules(), &Budget::default());
+        let (findings, incomplete) = run(
+            &program,
+            &resolved,
+            &sources,
+            &builtin_rules(),
+            &Budget::default(),
+        );
         if std::env::var("CAT_DEBUG").is_ok() {
-            eprintln!("call sites: {:?}", resolved.iter().map(|c| (c.method_name.clone(), c.location.start_line, c.arguments.clone(), c.resolved_targets.len())).collect::<Vec<_>>());
-            eprintln!("methods: {:?}", program.methods.iter().map(|m| m.key.0.clone()).collect::<Vec<_>>());
+            eprintln!(
+                "call sites: {:?}",
+                resolved
+                    .iter()
+                    .map(|c| (
+                        c.method_name.clone(),
+                        c.location.start_line,
+                        c.arguments.clone(),
+                        c.resolved_targets.len()
+                    ))
+                    .collect::<Vec<_>>()
+            );
+            eprintln!(
+                "methods: {:?}",
+                program
+                    .methods
+                    .iter()
+                    .map(|m| m.key.0.clone())
+                    .collect::<Vec<_>>()
+            );
             eprintln!("findings: {findings:?}");
         }
         assert!(!incomplete);

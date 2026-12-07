@@ -8,11 +8,11 @@ use cat_core::{CatResult, MethodKey};
 use cat_ir::{MethodInfo, ParameterInfo, Program, Symbol, SymbolKind, TypeInfo};
 use tree_sitter::Node;
 
-use cat_parser::{field_text, to_location};
+use cat_parser::to_location;
 
 /// 解析单个 Java 文件，把提取到的符号写入 program。
 pub fn parse_file(program: &mut Program, file_path: &str, source: &str) -> CatResult<()> {
-    let mut tree = cat_parser::parse_java(file_path, source)?;
+    let tree = cat_parser::parse_java(file_path, source)?;
     let root = tree.root_node();
 
     // package 声明
@@ -30,7 +30,14 @@ pub fn parse_file(program: &mut Program, file_path: &str, source: &str) -> CatRe
 
     let full_source = source;
     let mut class_stack: Vec<String> = Vec::new();
-    walk(program, root, full_source, file_path, &package, &mut class_stack)?;
+    walk(
+        program,
+        root,
+        full_source,
+        file_path,
+        &package,
+        &mut class_stack,
+    )?;
     Ok(())
 }
 
@@ -80,14 +87,17 @@ fn walk(
             }
             return Ok(());
         }
-        "class_declaration" | "interface_declaration" | "enum_declaration"
-        | "annotation_type_declaration" | "record_declaration" => {
-            let name_node = node
-                .child_by_field_name("name")
-                .ok_or_else(|| cat_core::CatError::Parse {
-                    file: file_path.to_string(),
-                    message: "type declaration without name".into(),
-                })?;
+        "class_declaration"
+        | "interface_declaration"
+        | "enum_declaration"
+        | "annotation_type_declaration"
+        | "record_declaration" => {
+            let name_node =
+                node.child_by_field_name("name")
+                    .ok_or_else(|| cat_core::CatError::Parse {
+                        file: file_path.to_string(),
+                        message: "type declaration without name".into(),
+                    })?;
             let name = node_text(name_node, source).to_string();
             let fq_name = qualified(package, class_stack, &name);
 
@@ -109,9 +119,8 @@ fn walk(
                         if ann.kind() == "annotation" || ann.kind() == "marker_annotation" {
                             if let Some(name) = ann.child_by_field_name("name") {
                                 let text = node_text(name, source).to_string();
-                                annotations.push(
-                                    text.rsplit('.').next().unwrap_or(&text).to_string(),
-                                );
+                                annotations
+                                    .push(text.rsplit('.').next().unwrap_or(&text).to_string());
                             }
                         }
                     }
@@ -134,7 +143,12 @@ fn walk(
                 .map(|n| node_text(n, source).to_string());
             let interfaces: Vec<String> = node
                 .child_by_field_name("interfaces")
-                .map(|n| node_text(n, source).split(',').map(|s| s.trim().to_string()).collect())
+                .map(|n| {
+                    node_text(n, source)
+                        .split(',')
+                        .map(|s| s.trim().to_string())
+                        .collect()
+                })
                 .unwrap_or_default();
             program.types.push(TypeInfo {
                 symbol: Symbol {
@@ -160,12 +174,12 @@ fn walk(
         }
         "method_declaration" | "constructor_declaration" => {
             let owner_name = class_stack.last().cloned().unwrap_or_default();
-            let name_node = node
-                .child_by_field_name("name")
-                .ok_or_else(|| cat_core::CatError::Parse {
-                    file: file_path.to_string(),
-                    message: "method declaration without name".into(),
-                })?;
+            let name_node =
+                node.child_by_field_name("name")
+                    .ok_or_else(|| cat_core::CatError::Parse {
+                        file: file_path.to_string(),
+                        message: "method declaration without name".into(),
+                    })?;
             let name = node_text(name_node, source).to_string();
 
             // 参数签名
@@ -182,7 +196,10 @@ fn walk(
                             .child_by_field_name("name")
                             .map(|n| node_text(n, source).to_string())
                             .unwrap_or_default();
-                        parameters.push(ParameterInfo { name: param_name, type_name });
+                        parameters.push(ParameterInfo {
+                            name: param_name,
+                            type_name,
+                        });
                     }
                 }
             }
@@ -198,8 +215,22 @@ fn walk(
                     .collect::<Vec<_>>()
                     .join(",")
             );
-            let fq = cat_ir::signature::canonical_signature(&owner_name, &name, &parameters.iter().map(|p| p.type_name.clone().unwrap_or_default()).collect::<Vec<_>>());
-            let key = cat_ir::signature::method_key(&owner_name, &name, &parameters.iter().map(|p| p.type_name.clone().unwrap_or_default()).collect::<Vec<_>>());
+            let fq = cat_ir::signature::canonical_signature(
+                &owner_name,
+                &name,
+                &parameters
+                    .iter()
+                    .map(|p| p.type_name.clone().unwrap_or_default())
+                    .collect::<Vec<_>>(),
+            );
+            let key = cat_ir::signature::method_key(
+                &owner_name,
+                &name,
+                &parameters
+                    .iter()
+                    .map(|p| p.type_name.clone().unwrap_or_default())
+                    .collect::<Vec<_>>(),
+            );
             let body = node.child_by_field_name("body");
             let method = MethodInfo {
                 key,
@@ -368,6 +399,24 @@ fn collect_call_sites(
             });
         }
     }
+    // 局部变量指向关系：Foo x = new Foo(...) → (x, Foo)
+    if node.kind() == "variable_declarator" {
+        if let Some(value) = node.child_by_field_name("value") {
+            if value.kind() == "object_creation_expression" {
+                if let Some(type_node) = value.child_by_field_name("type") {
+                    if let Some(name_node) = node.child_by_field_name("name") {
+                        program.var_points_to.push(cat_ir::VarPointsTo {
+                            caller: MethodKey::new(caller),
+                            var: node_text(name_node, source).to_string(),
+                            type_name: node_text(type_node, source).to_string(),
+                            location: to_location(file_path, source.as_bytes(), &node),
+                        });
+                    }
+                }
+            }
+        }
+    }
+
     // 赋值：左值为字段时记录 FIELD_WRITE
     if node.kind() == "assignment_expression" {
         if let Some(left) = node.child_by_field_name("left") {
@@ -426,9 +475,8 @@ mod tests {
 
     #[test]
     fn interface_and_class_kinds_preserved() {
-        let program = parse_src(
-            "interface A { void m(); } class B implements A { public void m() {} }",
-        );
+        let program =
+            parse_src("interface A { void m(); } class B implements A { public void m() {} }");
         let kinds: Vec<(&str, &SymbolKind)> = program
             .types
             .iter()
@@ -440,9 +488,8 @@ mod tests {
 
     #[test]
     fn overloads_have_distinct_keys() {
-        let program = parse_src(
-            "class C { int f(int a) { return a; } double f(double a) { return a; } }",
-        );
+        let program =
+            parse_src("class C { int f(int a) { return a; } double f(double a) { return a; } }");
         let mut keys: Vec<_> = program.methods.iter().map(|m| m.key.clone()).collect();
         keys.sort();
         keys.dedup();
@@ -451,16 +498,12 @@ mod tests {
 
     #[test]
     fn imports_and_call_sites_extracted() {
-        let program = parse_src(
-            "import java.util.List; class C { void m() { foo(); } void foo() {} }",
-        );
+        let program =
+            parse_src("import java.util.List; class C { void m() { foo(); } void foo() {} }");
         assert_eq!(program.imports.len(), 1);
         assert!(program.imports[0].name.contains("java.util.List"));
         assert!(
-            program
-                .call_sites
-                .iter()
-                .any(|c| c.method_name == "foo"),
+            program.call_sites.iter().any(|c| c.method_name == "foo"),
             "方法体内的调用点应被提取"
         );
     }

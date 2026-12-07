@@ -8,7 +8,7 @@
 //! 不能只相信服务端数据。
 
 use crate::resolver::{SourceFile, SourceRequest, SourceResolver};
-use cat_core::{CatError, CatResult, content_hash};
+use cat_core::{content_hash, CatError, CatResult};
 use reqwest::Client;
 use serde::Deserialize;
 use std::time::Duration;
@@ -68,8 +68,13 @@ impl RemoteSourceResolver {
         {
             return Err(CatError::Remote(format!(
                 "identity mismatch for {}: got {}/{}/{}, expected {}/{}/{}",
-                request.path, body.project_id, body.revision, body.path,
-                request.project_id, request.revision, request.path
+                request.path,
+                body.project_id,
+                body.revision,
+                body.path,
+                request.project_id,
+                request.revision,
+                request.path
             )));
         }
         let local_hash = format!("sha256:{}", content_hash(body.content.as_bytes()));
@@ -103,13 +108,11 @@ impl RemoteSourceResolver {
         let url = format!("{}/api/internal/source/file", self.base_url);
         let mut last_error = None;
         for _ in 0..=self.retry_count {
-            let req = self
-                .add_auth(self.client.get(&url))
-                .query(&[
-                    ("projectId", request.project_id.as_str()),
-                    ("revision", request.revision.as_str()),
-                    ("path", request.path.as_str()),
-                ]);
+            let req = self.add_auth(self.client.get(&url)).query(&[
+                ("projectId", request.project_id.as_str()),
+                ("revision", request.revision.as_str()),
+                ("path", request.path.as_str()),
+            ]);
             match req.send().await {
                 Ok(resp) if resp.status().is_success() => {
                     let body: RemoteFileResponse = resp
@@ -150,11 +153,13 @@ impl RemoteSourceResolver {
         let url = format!("{}/api/internal/source/files/batch", self.base_url);
         let mut last_error = None;
         for _ in 0..=self.retry_count {
-            let req = self.add_auth(self.client.post(&url)).json(&serde_json::json!({
-                "projectId": project_id,
-                "revision": revision,
-                "paths": paths,
-            }));
+            let req = self
+                .add_auth(self.client.post(&url))
+                .json(&serde_json::json!({
+                    "projectId": project_id,
+                    "revision": revision,
+                    "paths": paths,
+                }));
             match req.send().await {
                 Ok(resp) if resp.status().is_success() => {
                     let body: RemoteBatchResponse = resp
@@ -199,22 +204,19 @@ impl RemoteSourceResolver {
 }
 
 #[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct RemoteFileResponse {
-    #[serde(default)]
     project_id: String,
-    #[serde(default)]
     revision: String,
     path: String,
     content: String,
-    #[serde(default)]
+    #[serde(rename = "contentHash")]
     content_hash: String,
-    #[serde(default)]
     size: u64,
 }
 
 #[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct RemoteBatchResponse {
     files: Vec<RemoteFileResponse>,
     #[serde(default)]
@@ -228,10 +230,7 @@ impl SourceResolver for RemoteSourceResolver {
     }
 
     /// 批量接口优先；服务端不支持批量时回退到逐个请求。
-    async fn resolve_batch(
-        &self,
-        requests: Vec<SourceRequest>,
-    ) -> CatResult<Vec<SourceFile>> {
+    async fn resolve_batch(&self, requests: Vec<SourceRequest>) -> CatResult<Vec<SourceFile>> {
         match self.fetch_batch(&requests).await {
             Ok(result) => {
                 for missing in &result.missing {

@@ -301,6 +301,7 @@ dependencies = [
  "cat-cfg",
  "cat-core",
  "cat-dfg",
+ "cat-ir",
 ]
 
 [[package]]

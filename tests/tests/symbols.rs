@@ -41,17 +41,17 @@ fn inheritance_fixture_preserves_hierarchy_kinds() {
         .expect("接口应被索引");
     assert_eq!(interface.symbol.kind, cat_ir::SymbolKind::Interface);
     assert!(
-        program.types.iter().any(|t| t.symbol.name == "FormalGreeter"),
+        program
+            .types
+            .iter()
+            .any(|t| t.symbol.name == "FormalGreeter"),
         "实现类应被索引"
     );
 }
 
 #[test]
 fn nested_class_fixture_indexes_inner_and_static_nested() {
-    let program = parse_fixture(
-        "nested-class",
-        "src/main/java/com/demo/nested/Outer.java",
-    );
+    let program = parse_fixture("nested-class", "src/main/java/com/demo/nested/Outer.java");
     assert!(program.types.iter().any(|t| t.symbol.name == "Inner"));
     assert!(program
         .types

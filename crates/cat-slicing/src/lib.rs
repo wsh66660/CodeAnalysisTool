@@ -6,7 +6,11 @@
 //!
 //! 控制依赖（Control Dependency）与跨过程切片属于后续增强。
 
-use cat_dfg::{DefUse, DefUseEdge};
+pub mod object_fields;
+
+pub use object_fields::{bean_field, object_field_flows, ObjectFlow, ObjectFlowKind};
+
+use cat_dfg::DefUse;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SliceDirection {
@@ -32,8 +36,7 @@ pub fn slice(
     def_use: &DefUse,
 ) -> ProgramSlice {
     // 位置 -> 变量（def/use 各一张）
-    let mut pos_to_var: std::collections::HashMap<&str, &str> =
-        std::collections::HashMap::new();
+    let mut pos_to_var: std::collections::HashMap<&str, &str> = std::collections::HashMap::new();
     for e in &def_use.flows_to {
         // def_at 的变量就是 e.variable
         pos_to_var.entry(e.def_at.as_str()).or_insert(&e.variable);
@@ -41,8 +44,7 @@ pub fn slice(
     }
 
     // 变量 -> 其定义位置集合
-    let mut var_defs: std::collections::HashMap<&str, Vec<&str>> =
-        std::collections::HashMap::new();
+    let mut var_defs: std::collections::HashMap<&str, Vec<&str>> = std::collections::HashMap::new();
     for e in &def_use.flows_to {
         let defs = var_defs.entry(e.variable.as_str()).or_default();
         if !defs.contains(&e.def_at.as_str()) {
@@ -106,9 +108,7 @@ pub fn slice(
                         frontier.push(e.use_at.clone());
                         // 该变量在下游的其他定义也继续传播
                         for e2 in &def_use.flows_to {
-                            if e2.variable == e.variable
-                                && visited.insert(e2.def_at.clone())
-                            {
+                            if e2.variable == e.variable && visited.insert(e2.def_at.clone()) {
                                 frontier.push(e2.def_at.clone());
                             }
                         }
@@ -174,10 +174,7 @@ mod tests {
         let mut cfg = ControlFlowGraph::default();
         cfg.blocks.push(BasicBlock {
             id: 0,
-            instructions: vec![
-                "int a = getInput()".into(),
-                "int b = a + 10".into(),
-            ],
+            instructions: vec!["int a = getInput()".into(), "int b = a + 10".into()],
             successors: vec![(1, FlowKind::Normal)],
             ..Default::default()
         });

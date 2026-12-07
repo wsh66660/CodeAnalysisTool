@@ -44,8 +44,7 @@ pub fn rename(def_use: &DefUse) -> (Vec<SsaDef>, Vec<SsaUse>) {
     let mut uses_out: Vec<SsaUse> = Vec::new();
 
     for (var, defs) in &def_use.defs {
-        let mut positions: Vec<(usize, usize)> =
-            defs.iter().map(|p| parse_pos(p)).collect();
+        let mut positions: Vec<(usize, usize)> = defs.iter().map(|p| parse_pos(p)).collect();
         positions.sort();
 
         for (version, def_at) in defs.iter().enumerate() {
@@ -74,11 +73,11 @@ pub fn rename(def_use: &DefUse) -> (Vec<SsaDef>, Vec<SsaUse>) {
     }
 
     defs_out.sort_by(|a, b| {
-        parse_pos(&a.def_at).cmp(&parse_pos(&b.def_at)).then(a.version.cmp(&b.version))
+        parse_pos(&a.def_at)
+            .cmp(&parse_pos(&b.def_at))
+            .then(a.version.cmp(&b.version))
     });
-    uses_out.sort_by(|a, b| {
-        (&a.base, &a.use_at, a.version).cmp(&(&b.base, &b.use_at, b.version))
-    });
+    uses_out.sort_by(|a, b| (&a.base, &a.use_at, a.version).cmp(&(&b.base, &b.use_at, b.version)));
     uses_out.dedup_by(|a, b| a.base == b.base && a.use_at == b.use_at && a.version == b.version);
     (defs_out, uses_out)
 }
@@ -86,6 +85,7 @@ pub fn rename(def_use: &DefUse) -> (Vec<SsaDef>, Vec<SsaUse>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::analyze;
     use cat_cfg::{BasicBlock, ControlFlowGraph, FlowKind};
 
     /// 多次赋值产生递增版本号（8.4 节示例：x1 = 1; x2 = 2; …）。
@@ -115,6 +115,3 @@ mod tests {
         assert!(uses.iter().any(|u| u.base == "x" && u.version == 1));
     }
 }
-
-use std::collections::BTreeMap;
-use crate::analyze;

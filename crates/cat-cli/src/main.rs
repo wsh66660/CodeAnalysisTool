@@ -17,8 +17,7 @@ use std::path::Path;
 async fn main() -> anyhow::Result<()> {
     tracing_subscriber::fmt()
         .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| "info".into()),
+            tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()),
         )
         .with_writer(std::io::stderr)
         .init();
@@ -35,13 +34,14 @@ async fn main() -> anyhow::Result<()> {
             }
         },
         Commands::Analyze {
-            analyze: commands::AnalyzeCommands::Taint {
-                project_id,
-                source,
-                source_patterns,
-                sink_patterns,
-                format,
-            },
+            analyze:
+                commands::AnalyzeCommands::Taint {
+                    project_id,
+                    source,
+                    source_patterns,
+                    sink_patterns,
+                    format,
+                },
         } => {
             analyze_taint(
                 &project_id,
@@ -90,18 +90,14 @@ async fn main() -> anyhow::Result<()> {
                 function,
                 db,
             } => query_callgraph(&project_id, &revision, &function, &db).await?,
-            QueryCommands::Cfg { method, source } => {
-                query_cfg(&method, &source).await?
-            }
+            QueryCommands::Cfg { method, source } => query_cfg(&method, &source).await?,
             QueryCommands::Slice {
                 method,
                 variable,
                 direction,
                 source,
             } => query_slice(&method, &variable, &direction, &source).await?,
-            QueryCommands::Dataflow { method, source } => {
-                query_dataflow(&method, &source).await?
-            }
+            QueryCommands::Dataflow { method, source } => query_dataflow(&method, &source).await?,
         },
     }
     Ok(())
@@ -183,7 +179,7 @@ async fn scan(
             anyhow::bail!("incremental mode requires --base-revision");
         };
         let base_hashes: std::collections::HashMap<String, String> = repo
-            .get_file_hashes(project_id, &base_vid)
+            .get_file_hashes(project_id, base_vid)
             .await?
             .into_iter()
             .collect();
@@ -229,8 +225,8 @@ async fn scan(
         );
 
         // 未变更文件：直接复用基线符号与调用边
-        repo.copy_symbols(project_id, &base_vid, &version_id).await?;
-        repo.copy_graph_edges(project_id, &base_vid, &version_id)
+        repo.copy_symbols(project_id, base_vid, &version_id).await?;
+        repo.copy_graph_edges(project_id, base_vid, &version_id)
             .await?;
 
         // 变更/删除文件：文件级失效其符号
@@ -241,7 +237,7 @@ async fn scan(
 
         // 方法级失效：删除基线中这些文件的方法键对应的旧调用边
         let method_keys = repo
-            .get_method_keys_for_files(project_id, &base_vid, &invalid)
+            .get_method_keys_for_files(project_id, base_vid, &invalid)
             .await?;
         repo.delete_edges_for_method_prefixes(project_id, &version_id, &method_keys)
             .await?;
@@ -311,8 +307,7 @@ async fn scan(
         .graph
         .edges()
         .iter()
-        .enumerate()
-        .map(|(i, e)| cat_storage::GraphEdgeRow {
+        .map(|e| cat_storage::GraphEdgeRow {
             id: format!(
                 "edge-{}",
                 uuid_like(&format!("{revision}:{}:{}", e.source.0, e.target.0))
@@ -399,10 +394,7 @@ async fn query_symbols(
 }
 
 /// 在本地源码目录中定位包含目标方法的文件（按方法名末段匹配）。
-async fn locate_method(
-    source_dir: &str,
-    method: &str,
-) -> anyhow::Result<(String, String)> {
+async fn locate_method(source_dir: &str, method: &str) -> anyhow::Result<(String, String)> {
     let name = method.rsplit('.').next().unwrap_or(method).to_string();
     let resolver = LocalSourceResolver::new(source_dir);
     let paths = cat_source::collect_files(Path::new(source_dir), "java").await?;
@@ -463,7 +455,10 @@ async fn analyze_taint(
 ) -> anyhow::Result<()> {
     let resolver = LocalSourceResolver::new(source_dir);
     let paths = cat_source::collect_files(Path::new(source_dir), "java").await?;
-    let mut program = Program::new(project_id.to_string().into(), Revision::new(revision_placeholder()));
+    let mut program = Program::new(
+        project_id.to_string().into(),
+        Revision::new(revision_placeholder()),
+    );
     let mut file_lines: std::collections::BTreeMap<String, Vec<String>> =
         std::collections::BTreeMap::new();
 
@@ -511,18 +506,20 @@ async fn analyze_taint(
         }
     }
 
-    let (findings, incomplete) =
-        cat_taint::run(&program, &resolved, &method_sources, &rules, &Default::default());
+    let (findings, incomplete) = cat_taint::run(
+        &program,
+        &resolved,
+        &method_sources,
+        &rules,
+        &Default::default(),
+    );
 
     let diagnostics: Vec<cat_export::Diagnostic> = findings
         .iter()
         .map(|f| cat_export::Diagnostic {
             rule_id: f.rule.clone(),
             severity: "ERROR".into(),
-            message: format!(
-                "taint path: {}",
-                f.path.join(" -> ")
-            ),
+            message: format!("taint path: {}", f.path.join(" -> ")),
             file_path: f.file.clone(),
             start_line: f.line,
             end_line: f.line,
@@ -532,16 +529,17 @@ async fn analyze_taint(
 
     let output = match format {
         "sarif" => cat_export::to_sarif(&diagnostics)?,
-        _ => {
-            serde_json::json!({
-                "projectId": project_id,
-                "incomplete": incomplete,
-                "findings": findings,
-            })
-            .to_string()
-        }
+        _ => serde_json::json!({
+            "projectId": project_id,
+            "incomplete": incomplete,
+            "findings": findings,
+        })
+        .to_string(),
     };
-    println!("{}", serde_json::to_string_pretty(&serde_json::from_str::<serde_json::Value>(&output)?)?);
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&serde_json::from_str::<serde_json::Value>(&output)?)?
+    );
     Ok(())
 }
 
@@ -637,7 +635,9 @@ async fn query_callgraph(
 ) -> anyhow::Result<()> {
     let repo = SqliteRepository::connect_path(db_path).await?;
     let version_id = format!("v-{}", uuid_like(revision));
-    let rows = repo.find_call_edges(project_id, &version_id, function).await?;
+    let rows = repo
+        .find_call_edges(project_id, &version_id, function)
+        .await?;
     for row in rows {
         println!("{} -> {}", row.source_id, row.target_id);
     }
@@ -645,14 +645,8 @@ async fn query_callgraph(
 }
 
 /// 由 revision 派生一个稳定的版本 ID 片段。
+/// 使用 SHA-256（非 DefaultHasher），保证跨版本/跨平台的持久化 ID 稳定性。
 fn uuid_like(revision: &str) -> String {
-    format!("{:x}", md5ish(revision.as_bytes()))
-}
-
-fn md5ish(bytes: &[u8]) -> u64 {
-    use std::collections::hash_map::DefaultHasher;
-    use std::hash::{Hash, Hasher};
-    let mut hasher = DefaultHasher::new();
-    bytes.hash(&mut hasher);
-    hasher.finish()
+    let hash = cat_core::content_hash(revision.as_bytes());
+    hash[..16].to_string()
 }

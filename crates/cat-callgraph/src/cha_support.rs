@@ -1,9 +1,9 @@
 //! CHA 与 RTA 共用的类型层次支持代码。
 
 use cat_core::MethodKey;
-use cat_ir::{CallSite, Program};
-use std::collections::HashMap;
+use cat_ir::CallSite;
 use std::collections::BTreeSet;
+use std::collections::HashMap;
 
 /// 解析结果：填充 resolved_targets 后的调用点集合 + CALLS 图。
 pub struct ResolveOutput {

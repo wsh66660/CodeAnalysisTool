@@ -1,7 +1,7 @@
 //! LocalSourceResolver：直接读取本地工作区文件并计算 SHA-256。
 
 use crate::resolver::{SourceFile, SourceRequest, SourceResolver};
-use cat_core::{CatError, CatResult, content_hash};
+use cat_core::{content_hash, CatError, CatResult};
 use std::path::{Path, PathBuf};
 
 pub struct LocalSourceResolver {
@@ -34,9 +34,8 @@ impl SourceResolver for LocalSourceResolver {
         let path = self.safe_path(&request.path)?;
         let bytes = tokio::fs::read(&path).await?;
         // 默认只接受 UTF-8：Hash 与解析内容必须对应同一份数据。
-        let content = String::from_utf8(bytes.clone()).map_err(|_| {
-            CatError::Config(format!("file is not valid utf-8: {}", request.path))
-        })?;
+        let content = String::from_utf8(bytes.clone())
+            .map_err(|_| CatError::Config(format!("file is not valid utf-8: {}", request.path)))?;
         let hash = content_hash(bytes.as_slice());
         Ok(SourceFile {
             content_hash: format!("sha256:{hash}"),
@@ -48,10 +47,7 @@ impl SourceResolver for LocalSourceResolver {
         })
     }
 
-    async fn resolve_batch(
-        &self,
-        requests: Vec<SourceRequest>,
-    ) -> CatResult<Vec<SourceFile>> {
+    async fn resolve_batch(&self, requests: Vec<SourceRequest>) -> CatResult<Vec<SourceFile>> {
         let mut files = Vec::with_capacity(requests.len());
         for request in requests {
             if let Ok(file) = self.resolve(request).await {
@@ -64,7 +60,13 @@ impl SourceResolver for LocalSourceResolver {
 
 /// 大型项目默认忽略的目录（构建产物、IDE、依赖目录）。
 const IGNORED_DIRS: &[&str] = &[
-    ".git", "target", "build", "out", ".idea", ".gradle", "node_modules",
+    ".git",
+    "target",
+    "build",
+    "out",
+    ".idea",
+    ".gradle",
+    "node_modules",
 ];
 
 /// 递归枚举工作区下指定扩展名的文件（返回相对路径，使用 '/' 分隔）。
@@ -82,7 +84,13 @@ pub async fn collect_files(root: &Path, extension: &str) -> CatResult<Vec<String
                 continue;
             }
             if path.is_dir() {
-                if IGNORED_DIRS.contains(&path.file_name().map(|s| s.to_string_lossy().to_string()).as_deref().unwrap_or("")) {
+                if IGNORED_DIRS.contains(
+                    &path
+                        .file_name()
+                        .map(|s| s.to_string_lossy().to_string())
+                        .as_deref()
+                        .unwrap_or(""),
+                ) {
                     continue;
                 }
                 stack.push(path);

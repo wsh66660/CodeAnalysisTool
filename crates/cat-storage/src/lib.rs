@@ -21,13 +21,14 @@ impl SqliteRepository {
             .max_connections(5)
             .after_connect(|conn, _| {
                 Box::pin(async move {
-                    sqlx::query("PRAGMA foreign_keys = ON").execute(conn).await?;
+                    sqlx::query("PRAGMA foreign_keys = ON")
+                        .execute(conn)
+                        .await?;
                     Ok(())
                 })
             })
             .connect_with(
-                url
-                    .parse::<sqlx::sqlite::SqliteConnectOptions>()
+                url.parse::<sqlx::sqlite::SqliteConnectOptions>()
                     .map_err(|e| CatError::Storage(e.to_string()))?
                     .create_if_missing(true)
                     .journal_mode(SqliteJournalMode::Wal),
@@ -104,12 +105,10 @@ impl SqliteRepository {
         .execute(&self.pool)
         .await
         .map_err(db)?;
-        sqlx::query(
-            "CREATE INDEX IF NOT EXISTS idx_symbols_qname ON symbols (qualified_name)",
-        )
-        .execute(&self.pool)
-        .await
-        .map_err(db)?;
+        sqlx::query("CREATE INDEX IF NOT EXISTS idx_symbols_qname ON symbols (qualified_name)")
+            .execute(&self.pool)
+            .await
+            .map_err(db)?;
         sqlx::query(
             "CREATE INDEX IF NOT EXISTS idx_files_version ON source_files (project_id, version_id)",
         )
@@ -184,12 +183,7 @@ impl SqliteRepository {
         Ok(())
     }
 
-    pub async fn upsert_project(
-        &self,
-        id: &str,
-        name: &str,
-        language: &str,
-    ) -> CatResult<()> {
+    pub async fn upsert_project(&self, id: &str, name: &str, language: &str) -> CatResult<()> {
         sqlx::query("INSERT INTO projects (id, name, language, created_at) VALUES (?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET name = excluded.name, language = excluded.language")
             .bind(id)
             .bind(name)
@@ -409,7 +403,12 @@ impl SqliteRepository {
         .map_err(db)?;
         Ok(rows
             .into_iter()
-            .map(|row| (row.try_get(0).unwrap_or_default(), row.try_get(1).unwrap_or_default()))
+            .map(|row| {
+                (
+                    row.try_get(0).unwrap_or_default(),
+                    row.try_get(1).unwrap_or_default(),
+                )
+            })
             .collect())
     }
 
@@ -447,13 +446,15 @@ impl SqliteRepository {
             .await
             .map_err(|e| CatError::Storage(e.to_string()))?;
         for path in paths {
-            sqlx::query("DELETE FROM symbols WHERE project_id = ? AND version_id = ? AND file_path = ?")
-                .bind(project_id)
-                .bind(version_id)
-                .bind(path)
-                .execute(&mut *tx)
-                .await
-                .map_err(db)?;
+            sqlx::query(
+                "DELETE FROM symbols WHERE project_id = ? AND version_id = ? AND file_path = ?",
+            )
+            .bind(project_id)
+            .bind(version_id)
+            .bind(path)
+            .execute(&mut *tx)
+            .await
+            .map_err(db)?;
         }
         tx.commit().await.map_err(db)
     }
@@ -801,8 +802,7 @@ impl StorageBackend for SqliteRepository {
         revision: &str,
         base_revision: Option<&str>,
     ) -> CatResult<()> {
-        SqliteRepository::create_version(self, id, project_id, revision, base_revision)
-            .await
+        SqliteRepository::create_version(self, id, project_id, revision, base_revision).await
     }
 
     async fn finish_version(&self, id: &str, status: &str) -> CatResult<()> {

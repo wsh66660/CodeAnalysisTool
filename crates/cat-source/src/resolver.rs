@@ -49,8 +49,5 @@ impl Default for FetchBudget {
 pub trait SourceResolver: Send + Sync {
     async fn resolve(&self, request: SourceRequest) -> CatResult<SourceFile>;
 
-    async fn resolve_batch(
-        &self,
-        requests: Vec<SourceRequest>,
-    ) -> CatResult<Vec<SourceFile>>;
+    async fn resolve_batch(&self, requests: Vec<SourceRequest>) -> CatResult<Vec<SourceFile>>;
 }
