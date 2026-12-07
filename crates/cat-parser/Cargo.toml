@@ -1,0 +1,10 @@
+[package]
+name = "cat-parser"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+cat-core = { path = "../cat-core" }
+cat-ir = { path = "../cat-ir" }
+tree-sitter.workspace = true
+tree-sitter-java.workspace = true

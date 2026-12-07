@@ -1,0 +1,23 @@
+[package]
+name = "cat-cli"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "code-analysis-tool"
+path = "src/main.rs"
+
+[dependencies]
+cat-core = { path = "../cat-core" }
+cat-ir = { path = "../cat-ir" }
+cat-source = { path = "../cat-source" }
+cat-parser = { path = "../cat-parser" }
+cat-java = { path = "../cat-java" }
+cat-storage = { path = "../cat-storage" }
+clap.workspace = true
+anyhow.workspace = true
+tokio.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true

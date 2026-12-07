@@ -1,0 +1,14 @@
+//! 统一中间表示（Unified IR）。
+//!
+//! 分析算法（CFG/DFG/Call Graph）只依赖本 crate 的模型，
+//! 不直接依赖 tree-sitter AST 或具体语言。
+
+pub mod edge;
+pub mod location;
+pub mod program;
+pub mod symbol;
+
+pub use edge::{CallEdgeMeta, Confidence, DispatchType, EdgeKind, IrEdge, IrNode, IrNodeKind};
+pub use location::SourceLocation;
+pub use program::{MethodInfo, ParameterInfo, Program, TypeInfo};
+pub use symbol::{Symbol, SymbolKind};
