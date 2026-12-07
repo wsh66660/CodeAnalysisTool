@@ -1,0 +1,15 @@
+[package]
+name = "cat-tests"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
+cat-core = { path = "../crates/cat-core" }
+cat-ir = { path = "../crates/cat-ir" }
+cat-java = { path = "../crates/cat-java" }
+cat-source = { path = "../crates/cat-source" }
+cat-storage = { path = "../crates/cat-storage" }
+
+[dev-dependencies]
+tokio.workspace = true

@@ -9,11 +9,13 @@
 //! 别名、对象字段与集合传播属于后续增强，不在本模块猜测。
 
 pub mod cross_method;
+pub mod ssa;
 
 use cat_cfg::ControlFlowGraph;
 use std::collections::{BTreeMap, BTreeSet};
 
 pub use cross_method::{cross_method_edges, CrossEdgeKind, CrossMethodEdge};
+pub use ssa::{rename, SsaDef, SsaUse};
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct DefUseEdge {
@@ -68,29 +70,25 @@ fn uses_of(stmt: &str) -> BTreeSet<String> {
         "short", "void", "String", "var",
     ];
     let mut uses = BTreeSet::new();
-    let mut chars = stmt.char_indices().peekable();
-    while let Some((idx, _)) = chars.next() {
-        if !stmt[idx..].starts_with(|c: char| c.is_alphabetic() || c == '_') {
+    let mut i = 0usize;
+    while i < stmt.len() {
+        let c = stmt[i..].chars().next().unwrap();
+        // 只在标识符起始字符处进入
+        if !(c.is_alphabetic() || c == '_') {
+            i += c.len_utf8();
             continue;
         }
-        let end = stmt[idx..]
+        let end = stmt[i..]
             .find(|c: char| !c.is_alphanumeric() && c != '_')
-            .map(|off| idx + off)
+            .map(|off| i + off)
             .unwrap_or(stmt.len());
-        let ident = &stmt[idx..end];
-        if KEYWORDS.contains(&ident) {
-            continue;
+        let ident = &stmt[i..end];
+        // 方法调用 foo( 不是变量使用；关键字整词跳过
+        let is_call = stmt[end..].starts_with('(');
+        if !KEYWORDS.contains(&ident) && !is_call {
+            uses.insert(ident.to_string());
         }
-        // 方法调用 foo( 不是变量使用；跳过整个标识符
-        let after = &stmt[end..];
-        if after.starts_with('(') {
-            continue;
-        }
-        // 跳过已消费的字符
-        for _ in idx + 1..end {
-            chars.next();
-        }
-        uses.insert(ident.to_string());
+        i = end;
     }
     uses
 }
@@ -146,8 +144,9 @@ pub fn analyze(cfg: &ControlFlowGraph) -> DefUse {
                             .uses
                             .get(var)
                             .and_then(|v| {
+                                // 同一位置的 def 自身不算使用
                                 v.iter()
-                                    .find(|p| p.starts_with(&prefix))
+                                    .find(|p| p.starts_with(&prefix) && **p != def_pos)
                                     .cloned()
                             })
                             .unwrap_or_default();

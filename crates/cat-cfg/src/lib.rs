@@ -254,7 +254,11 @@ impl<'a> Builder<'a> {
             }
             _ => {
                 let text = stmt_text(node, self.source);
-                if !text.trim().is_empty() && !text.trim().starts_with("//") {
+                // 跳过空语句与孤立括号
+                if !text.trim().is_empty()
+                    && text.trim() != "{"
+                    && text.trim() != "}"
+                {
                     self.add_stmt(entry, text);
                 }
                 entry

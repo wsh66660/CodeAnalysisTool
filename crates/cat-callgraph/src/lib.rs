@@ -18,35 +18,8 @@ use cha_support::{is_subtype, owner_of, simple_name};
 pub use cha_support::ResolveOutput;
 
 pub fn resolve(program: &Program) -> ResolveOutput {
-    // 类型层次：类型名 -> 方法签名集合；类型名 -> 子类型名
-    let methods_of_type: HashMap<&str, Vec<&cat_ir::MethodInfo>> = program
-        .methods
-        .iter()
-        .filter_map(|m| m.owner_type.as_deref().map(|o| (o, m)))
-        .fold(HashMap::new(), |mut acc, (owner, m)| {
-            acc.entry(owner).or_insert_with(Vec::new).push(m);
-            acc
-        });
-    let type_info: HashMap<&str, &cat_ir::TypeInfo> = program
-        .types
-        .iter()
-        .map(|t| (t.symbol.name.as_str(), t))
-        .collect();
-
-    // 字段类型：类型名 -> (字段名 -> 字段类型)
-    let mut fields_of_type: HashMap<String, HashMap<String, String>> = HashMap::new();
-    for sym in &program.symbols {
-        if let cat_ir::SymbolKind::Field = sym.kind {
-            if let (Some(owner), Some(sig)) = (sym.owner.as_ref(), sym.signature.as_deref()) {
-                let owner_name = owner.0.rsplit('.').next().unwrap_or(&owner.0).to_string();
-                fields_of_type
-                    .entry(owner_name)
-                    .or_default()
-                    .insert(sym.name.clone(), sig.to_string());
-            }
-        }
-    }
-
+    // 语义解析统一由 cat-symbol 提供（类型层次、字段类型、方法绑定）
+    let resolver = cat_symbol::TypeResolver::build(program);
     let mut unresolved = 0usize;
     let mut graph = Graph::new();
     let mut call_sites = program.call_sites.clone();
@@ -57,22 +30,9 @@ pub fn resolve(program: &Program) -> ResolveOutput {
             None => None,
             Some(recv) => {
                 // 字段名 → 查声明类型；大写开头 → 类型名本身
-                let owner_name = site
-                    .caller
-                    .0
-                    .rsplit('@')
-                    .next()
-                    .unwrap_or("")
-                    .split('#')
-                    .next()
-                    .unwrap_or("")
-                    .rsplit('.')
-                    .next()
-                    .unwrap_or("")
-                    .to_string();
-                fields_of_type
-                    .get(&owner_name)
-                    .and_then(|f| f.get(recv).cloned())
+                let owner_name = simple_name(owner_of(&site.caller)).to_string();
+                resolver
+                    .field_type(&owner_name, recv)
                     .or_else(|| {
                         if recv.chars().next().is_some_and(|c| c.is_uppercase()) {
                             Some(recv.clone())
@@ -86,30 +46,12 @@ pub fn resolve(program: &Program) -> ResolveOutput {
         match receiver_type.as_deref() {
             // receiver 为 None：同类方法（含继承重写由子类型解析覆盖）
             None => {
-                let owner = owner_of(&site.caller);
-                if let Some(ms) = methods_of_type.get(owner) {
-                    for m in ms {
-                        if m.name == site.method_name {
-                            targets.push(m.key.clone());
-                        }
-                    }
-                }
+                let owner = simple_name(owner_of(&site.caller));
+                targets = resolver.methods_named(owner, &site.method_name);
             }
             Some(ty) => {
-                let base = normalize(ty);
                 // CHA：目标类型及其全部子类型中同名方法都是候选
-                for (type_name, ms) in &methods_of_type {
-                    if is_subtype(type_name, &base, &type_info)
-                        || type_name.eq(&base)
-                        || simple_name(type_name) == base
-                    {
-                        for m in ms {
-                            if m.name == site.method_name {
-                                targets.push(m.key.clone());
-                            }
-                        }
-                    }
-                }
+                targets = resolver.candidates_in_hierarchy(ty, &site.method_name);
             }
         }
 
@@ -132,15 +74,6 @@ pub fn resolve(program: &Program) -> ResolveOutput {
         graph,
         unresolved,
     }
-}
-
-fn normalize(ty: &str) -> String {
-    ty.trim()
-        .split('<')
-        .next()
-        .unwrap_or(ty)
-        .trim()
-        .to_string()
 }
 
 #[cfg(test)]

@@ -27,34 +27,7 @@ pub fn instantiated_types(program: &Program) -> BTreeSet<String> {
 pub fn resolve(program: &Program) -> crate::cha_support::ResolveOutput {
     let instantiated = instantiated_types(program);
     let use_rta = !instantiated.is_empty();
-
-    // 类型层次：类型名 -> 方法；类型名 -> 子类型名
-    let methods_of_type: HashMap<&str, Vec<&cat_ir::MethodInfo>> = program
-        .methods
-        .iter()
-        .filter_map(|m| m.owner_type.as_deref().map(|o| (o, m)))
-        .fold(HashMap::new(), |mut acc, (owner, m)| {
-            acc.entry(owner).or_insert_with(Vec::new).push(m);
-            acc
-        });
-    let type_info: HashMap<&str, &cat_ir::TypeInfo> = program
-        .types
-        .iter()
-        .map(|t| (t.symbol.name.as_str(), t))
-        .collect();
-
-    let mut fields_of_type: HashMap<String, HashMap<String, String>> = HashMap::new();
-    for sym in &program.symbols {
-        if let cat_ir::SymbolKind::Field = sym.kind {
-            if let (Some(owner), Some(sig)) = (sym.owner.as_ref(), sym.signature.as_deref()) {
-                let owner_name = owner.0.rsplit('.').next().unwrap_or(&owner.0).to_string();
-                fields_of_type
-                    .entry(owner_name)
-                    .or_default()
-                    .insert(sym.name.clone(), sig.to_string());
-            }
-        }
-    }
+    let resolver = cat_symbol::TypeResolver::build(program);
 
     let mut unresolved = 0usize;
     let mut graph = Graph::new();
@@ -68,14 +41,9 @@ pub fn resolve(program: &Program) -> crate::cha_support::ResolveOutput {
         let receiver_type: Option<String> = match &site.receiver {
             None => None,
             Some(recv) => {
-                let owner_name = owner_of(&site.caller)
-                    .rsplit('.')
-                    .next()
-                    .unwrap_or("")
-                    .to_string();
-                fields_of_type
-                    .get(&owner_name)
-                    .and_then(|f| f.get(recv).cloned())
+                let owner_name = cat_symbol::simple_name(owner_of(&site.caller)).to_string();
+                resolver
+                    .field_type(&owner_name, recv)
                     .or_else(|| {
                         if recv.chars().next().is_some_and(|c| c.is_uppercase()) {
                             Some(recv.clone())
@@ -89,34 +57,26 @@ pub fn resolve(program: &Program) -> crate::cha_support::ResolveOutput {
         let mut targets: Vec<MethodKey> = Vec::new();
         match receiver_type.as_deref() {
             None => {
-                let owner = owner_of(&site.caller);
-                if let Some(ms) = methods_of_type.get(owner) {
-                    for m in ms {
-                        if m.name == site.method_name {
-                            targets.push(m.key.clone());
-                        }
-                    }
-                }
+                let owner = cat_symbol::simple_name(owner_of(&site.caller));
+                targets = resolver.methods_named(owner, &site.method_name);
             }
             Some(ty) => {
-                let base = normalize(ty);
-                for (type_name, ms) in &methods_of_type {
-                    let in_hierarchy = type_name.eq(&base)
-                        || simple_name(type_name) == base
-                        || is_subtype(type_name, &base, &type_info);
-                    if !in_hierarchy {
-                        continue;
-                    }
-                    // RTA 过滤：目标类型必须被实例化（或本身是抽象声明）
-                    if use_rta && !instantiated.contains(&simple_name(type_name).to_string()) {
-                        continue;
-                    }
-                    for m in ms {
-                        if m.name == site.method_name {
-                            targets.push(m.key.clone());
-                        }
-                    }
+                // RTA 过滤：目标类型必须被实例化
+                let mut candidates = resolver.candidates_in_hierarchy(ty, &site.method_name);
+                if use_rta {
+                    candidates.retain(|key| {
+                        let owner = key
+                            .0
+                            .split('@')
+                            .next()
+                            .unwrap_or("")
+                            .split('#')
+                            .next()
+                            .unwrap_or("");
+                        instantiated.contains(&cat_symbol::simple_name(owner).to_string())
+                    });
                 }
+                targets = candidates;
             }
         }
 

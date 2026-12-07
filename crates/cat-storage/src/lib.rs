@@ -232,6 +232,86 @@ impl SqliteRepository {
         Ok(())
     }
 
+    /// 项目列表：每个项目的版本数与最新版本状态。
+    pub async fn list_projects(&self) -> CatResult<Vec<ProjectRow>> {
+        let rows = sqlx::query(
+            "SELECT p.id, p.name, p.language, \
+                    (SELECT COUNT(*) FROM analysis_versions v WHERE v.project_id = p.id) AS versions, \
+                    (SELECT v.status FROM analysis_versions v WHERE v.project_id = p.id \
+                     ORDER BY v.created_at DESC LIMIT 1) AS latest_status \
+             FROM projects p ORDER BY p.id",
+        )
+        .fetch_all(&self.pool)
+        .await
+        .map_err(db)?;
+        Ok(rows
+            .into_iter()
+            .map(|row| ProjectRow {
+                id: row.try_get(0).unwrap_or_default(),
+                name: row.try_get(1).unwrap_or_default(),
+                language: row.try_get(2).unwrap_or_default(),
+                versions: row.try_get(3).unwrap_or(0),
+                latest_status: row.try_get(4).unwrap_or_default(),
+            })
+            .collect())
+    }
+
+    /// 项目状态：全部版本列表（倒序）+ 最新版本的符号数与调用边数。
+    pub async fn project_status(&self, project_id: &str) -> CatResult<ProjectStatus> {
+        let versions = sqlx::query(
+            "SELECT id, revision, status, created_at FROM analysis_versions \
+             WHERE project_id = ? ORDER BY created_at DESC",
+        )
+        .bind(project_id)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(db)?;
+        let version_rows: Vec<VersionRow> = versions
+            .into_iter()
+            .map(|row| VersionRow {
+                id: row.try_get(0).unwrap_or_default(),
+                revision: row.try_get(1).unwrap_or_default(),
+                status: row.try_get(2).unwrap_or_default(),
+                created_at: row.try_get(3).unwrap_or_default(),
+            })
+            .collect();
+
+        let latest = version_rows.first().cloned();
+        let (symbol_count, edge_count) = match latest.as_ref() {
+            Some(v) => {
+                let symbols: i64 = sqlx::query(
+                    "SELECT COUNT(*) FROM symbols WHERE project_id = ? AND version_id = ?",
+                )
+                .bind(project_id)
+                .bind(&v.id)
+                .fetch_one(&self.pool)
+                .await
+                .map_err(db)?
+                .try_get(0)
+                .unwrap_or(0);
+                let edges: i64 = sqlx::query(
+                    "SELECT COUNT(*) FROM graph_edges WHERE project_id = ? AND version_id = ?",
+                )
+                .bind(project_id)
+                .bind(&v.id)
+                .fetch_one(&self.pool)
+                .await
+                .map_err(db)?
+                .try_get(0)
+                .unwrap_or(0);
+                (symbols, edges)
+            }
+            None => (0, 0),
+        };
+
+        Ok(ProjectStatus {
+            project_id: project_id.to_string(),
+            versions: version_rows,
+            latest_symbols: symbol_count,
+            latest_call_edges: edge_count,
+        })
+    }
+
     /// 一次性持久化 Program 的符号索引。符号写入与版本状态更新在同一个
     /// 事务内原子发布；重复扫描同一版本时使用 Upsert，不产生重复记录。
     pub async fn save_program(
@@ -278,6 +358,252 @@ impl SqliteRepository {
             .await
             .map_err(db)?;
         tx.commit().await.map_err(db)
+    }
+
+    /// 持久化版本内文件哈希（file_hashes 表，供增量扫描对比）。
+    pub async fn save_file_hashes(
+        &self,
+        project_id: &str,
+        version_id: &str,
+        hashes: &[(String, String)],
+    ) -> CatResult<()> {
+        let mut tx = self
+            .pool
+            .begin()
+            .await
+            .map_err(|e| CatError::Storage(e.to_string()))?;
+        sqlx::query("DELETE FROM file_hashes WHERE project_id = ? AND version_id = ?")
+            .bind(project_id)
+            .bind(version_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(db)?;
+        for (path, hash) in hashes {
+            sqlx::query(
+                "INSERT INTO file_hashes (project_id, version_id, path, content_hash) VALUES (?, ?, ?, ?)",
+            )
+            .bind(project_id)
+            .bind(version_id)
+            .bind(path)
+            .bind(hash)
+            .execute(&mut *tx)
+            .await
+            .map_err(db)?;
+        }
+        tx.commit().await.map_err(db)
+    }
+
+    /// 读取某版本的全部文件哈希。
+    pub async fn get_file_hashes(
+        &self,
+        project_id: &str,
+        version_id: &str,
+    ) -> CatResult<Vec<(String, String)>> {
+        let rows = sqlx::query(
+            "SELECT path, content_hash FROM file_hashes WHERE project_id = ? AND version_id = ?",
+        )
+        .bind(project_id)
+        .bind(version_id)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(db)?;
+        Ok(rows
+            .into_iter()
+            .map(|row| (row.try_get(0).unwrap_or_default(), row.try_get(1).unwrap_or_default()))
+            .collect())
+    }
+
+    /// 增量扫描：把基线版本的符号复制到新版本（未变更文件直接复用）。
+    pub async fn copy_symbols(
+        &self,
+        project_id: &str,
+        base_version_id: &str,
+        new_version_id: &str,
+    ) -> CatResult<u64> {
+        let result = sqlx::query(
+            "INSERT INTO symbols (id, project_id, version_id, symbol_type, qualified_name, signature, file_path, start_line, end_line) \
+             SELECT id, project_id, ?, symbol_type, qualified_name, signature, file_path, start_line, end_line \
+             FROM symbols WHERE project_id = ? AND version_id = ?",
+        )
+        .bind(new_version_id)
+        .bind(project_id)
+        .bind(base_version_id)
+        .execute(&self.pool)
+        .await
+        .map_err(db)?;
+        Ok(result.rows_affected())
+    }
+
+    /// 增量扫描：删除已变更/已删除文件的符号（文件级失效）。
+    pub async fn delete_symbols_for_files(
+        &self,
+        project_id: &str,
+        version_id: &str,
+        paths: &[String],
+    ) -> CatResult<()> {
+        let mut tx = self
+            .pool
+            .begin()
+            .await
+            .map_err(|e| CatError::Storage(e.to_string()))?;
+        for path in paths {
+            sqlx::query("DELETE FROM symbols WHERE project_id = ? AND version_id = ? AND file_path = ?")
+                .bind(project_id)
+                .bind(version_id)
+                .bind(path)
+                .execute(&mut *tx)
+                .await
+                .map_err(db)?;
+        }
+        tx.commit().await.map_err(db)
+    }
+
+    /// 增量扫描：把基线版本的调用图边复制到新版本。
+    pub async fn copy_graph_edges(
+        &self,
+        project_id: &str,
+        base_version_id: &str,
+        new_version_id: &str,
+    ) -> CatResult<u64> {
+        let result = sqlx::query(
+            "INSERT INTO graph_edges (id, project_id, version_id, source_id, target_id, edge_type, properties) \
+             SELECT id, project_id, ?, source_id, target_id, edge_type, properties \
+             FROM graph_edges WHERE project_id = ? AND version_id = ?",
+        )
+        .bind(new_version_id)
+        .bind(project_id)
+        .bind(base_version_id)
+        .execute(&self.pool)
+        .await
+        .map_err(db)?;
+        Ok(result.rows_affected())
+    }
+
+    /// 增量扫描：追加新解析出的调用图边（不清空既有边）。
+    pub async fn append_graph_edges(
+        &self,
+        project_id: &str,
+        version_id: &str,
+        edges: &[GraphEdgeRow],
+    ) -> CatResult<()> {
+        let mut tx = self
+            .pool
+            .begin()
+            .await
+            .map_err(|e| CatError::Storage(e.to_string()))?;
+        for edge in edges {
+            sqlx::query(
+                "INSERT INTO graph_edges (id, project_id, version_id, source_id, target_id, edge_type, properties) \
+                 VALUES (?, ?, ?, ?, ?, ?, ?) \
+                 ON CONFLICT(project_id, version_id, id) DO UPDATE SET \
+                    source_id = excluded.source_id, \
+                    target_id = excluded.target_id, \
+                    edge_type = excluded.edge_type, \
+                    properties = excluded.properties",
+            )
+            .bind(&edge.id)
+            .bind(project_id)
+            .bind(version_id)
+            .bind(&edge.source_id)
+            .bind(&edge.target_id)
+            .bind(&edge.edge_type)
+            .bind(&edge.properties)
+            .execute(&mut *tx)
+            .await
+            .map_err(db)?;
+        }
+        tx.commit().await.map_err(db)
+    }
+
+    /// 增量扫描：删除已变更文件对应类的旧调用边（按类简单名匹配边端点）。
+    pub async fn delete_edges_for_stems(
+        &self,
+        project_id: &str,
+        version_id: &str,
+        stems: &[String],
+    ) -> CatResult<()> {
+        let mut tx = self
+            .pool
+            .begin()
+            .await
+            .map_err(|e| CatError::Storage(e.to_string()))?;
+        for stem in stems {
+            let pattern = format!("%{stem}#%");
+            sqlx::query(
+                "DELETE FROM graph_edges WHERE project_id = ? AND version_id = ? \
+                 AND (source_id LIKE ? OR target_id LIKE ?)",
+            )
+            .bind(project_id)
+            .bind(version_id)
+            .bind(&pattern)
+            .bind(&pattern)
+            .execute(&mut *tx)
+            .await
+            .map_err(db)?;
+        }
+        tx.commit().await.map_err(db)
+    }
+
+    /// 增量扫描（方法级失效）：删除指定方法键前缀的旧调用边。
+    ///
+    /// 方法键形如 `com.demo.A#f(int)@hash`，前缀用 `canonical@`
+    /// 匹配同一方法的不同内容哈希版本。
+    pub async fn delete_edges_for_method_prefixes(
+        &self,
+        project_id: &str,
+        version_id: &str,
+        method_prefixes: &[String],
+    ) -> CatResult<()> {
+        let mut tx = self
+            .pool
+            .begin()
+            .await
+            .map_err(|e| CatError::Storage(e.to_string()))?;
+        for prefix in method_prefixes {
+            let pattern = format!("{prefix}@%");
+            sqlx::query(
+                "DELETE FROM graph_edges WHERE project_id = ? AND version_id = ? \
+                 AND (source_id LIKE ? OR target_id LIKE ?)",
+            )
+            .bind(project_id)
+            .bind(version_id)
+            .bind(&pattern)
+            .bind(&pattern)
+            .execute(&mut *tx)
+            .await
+            .map_err(db)?;
+        }
+        tx.commit().await.map_err(db)
+    }
+
+    /// 查询某版本中指定文件的方法键（canonical@hash 形式的 qualified_name）。
+    pub async fn get_method_keys_for_files(
+        &self,
+        project_id: &str,
+        version_id: &str,
+        paths: &[String],
+    ) -> CatResult<Vec<String>> {
+        let mut keys = Vec::new();
+        for path in paths {
+            let rows = sqlx::query(
+                "SELECT DISTINCT qualified_name FROM symbols \
+                 WHERE project_id = ? AND version_id = ? AND file_path = ?",
+            )
+            .bind(project_id)
+            .bind(version_id)
+            .bind(path)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(db)?;
+            for row in rows {
+                let q: String = row.try_get(0).unwrap_or_default();
+                // 只取方法/构造器符号（含参数列表）
+                if q.contains('#') || q.contains('(') {
+                    keys.push(q);
+                }
+            }
+        }
+        Ok(keys)
     }
 
     /// 批量写入调用图边（幂等：同版本重复扫描先清理旧边）。
@@ -405,6 +731,34 @@ pub struct GraphEdgeRow {
     pub target_id: String,
     pub edge_type: String,
     pub properties: Option<String>,
+}
+
+/// 项目行：project list 输出。
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct ProjectRow {
+    pub id: String,
+    pub name: String,
+    pub language: String,
+    pub versions: i64,
+    pub latest_status: String,
+}
+
+/// 版本行：project status 输出。
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct VersionRow {
+    pub id: String,
+    pub revision: String,
+    pub status: String,
+    pub created_at: String,
+}
+
+/// 项目状态：版本列表 + 最新版本统计。
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct ProjectStatus {
+    pub project_id: String,
+    pub versions: Vec<VersionRow>,
+    pub latest_symbols: i64,
+    pub latest_call_edges: i64,
 }
 
 /// 存储后端统一接口：SQLite 与 MySQL 的 Repository 必须实现同一契约，

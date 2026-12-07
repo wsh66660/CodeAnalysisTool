@@ -1,0 +1,14 @@
+[package]
+name = "cat-analysis"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+cat-core = { path = "../cat-core" }
+cat-ir = { path = "../cat-ir" }
+cat-graph = { path = "../cat-graph" }
+serde.workspace = true
+
+[dev-dependencies]
+cat-java = { path = "../cat-java" }
+cat-callgraph = { path = "../cat-callgraph" }

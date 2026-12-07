@@ -98,6 +98,25 @@ fn walk(
                 "record_declaration" => SymbolKind::Record,
                 _ => SymbolKind::Annotation,
             };
+
+            // 类上的注解（modifiers 子节点中的 annotation）
+            let mut annotations: Vec<String> = Vec::new();
+            let mut mod_cursor = node.walk();
+            for child in node.children(&mut mod_cursor) {
+                if child.kind() == "modifiers" {
+                    let mut mc = child.walk();
+                    for ann in child.children(&mut mc) {
+                        if ann.kind() == "annotation" || ann.kind() == "marker_annotation" {
+                            if let Some(name) = ann.child_by_field_name("name") {
+                                let text = node_text(name, source).to_string();
+                                annotations.push(
+                                    text.rsplit('.').next().unwrap_or(&text).to_string(),
+                                );
+                            }
+                        }
+                    }
+                }
+            }
             let symbol = Symbol {
                 id: cat_core::SymbolId::new(fq_name.clone()),
                 kind: symbol_kind.clone(),
@@ -127,6 +146,7 @@ fn walk(
                     signature: None,
                     location: to_location(file_path, source.as_bytes(), &node),
                 },
+                annotations,
                 super_class,
                 interfaces,
                 methods: Vec::new(),
@@ -203,6 +223,7 @@ fn walk(
                 signature: Some(signature),
                 location: method.location.clone(),
             };
+            let method_key_str = method.key.0.clone();
             if let Some(ti) = program.types.last_mut() {
                 ti.methods.push(method.key.clone());
             }
@@ -211,7 +232,7 @@ fn walk(
 
             // 提取方法体内的调用点，供后续 Call Graph 解析使用
             if let Some(body) = body {
-                collect_call_sites(program, body, source, file_path, &fq);
+                collect_call_sites(program, body, source, file_path, &method_key_str);
             }
             // 继续遍历方法体（嵌套类型声明等）
             walk_children(program, node, source, file_path, package, class_stack)?;
@@ -304,7 +325,8 @@ fn collect_call_sites(
             .child_by_field_name("arguments")
             .map(|args| {
                 let mut ac = args.walk();
-                args.children(&mut ac)
+                // named_children 排除 "(" ")" 等匿名括号 token
+                args.named_children(&mut ac)
                     .map(|c| node_text(c, source).to_string())
                     .collect()
             })
@@ -330,7 +352,7 @@ fn collect_call_sites(
                 .child_by_field_name("arguments")
                 .map(|args| {
                     let mut ac = args.walk();
-                    args.children(&mut ac)
+                    args.named_children(&mut ac)
                         .map(|c| node_text(c, source).to_string())
                         .collect()
                 })
@@ -346,6 +368,45 @@ fn collect_call_sites(
             });
         }
     }
+    // 赋值：左值为字段时记录 FIELD_WRITE
+    if node.kind() == "assignment_expression" {
+        if let Some(left) = node.child_by_field_name("left") {
+            if left.kind() == "field_expression" {
+                if let Some(field_node) = left.child_by_field_name("field") {
+                    program.field_accesses.push(cat_ir::FieldAccess {
+                        caller: MethodKey::new(caller),
+                        kind: cat_ir::FieldAccessKind::Write,
+                        owner: left
+                            .child_by_field_name("object")
+                            .map(|n| node_text(n, source).to_string()),
+                        field: node_text(field_node, source).to_string(),
+                        location: to_location(file_path, source.as_bytes(), &left),
+                    });
+                }
+            }
+        }
+        // 递归处理右侧表达式
+        if let Some(right) = node.child_by_field_name("right") {
+            collect_call_sites(program, right, source, file_path, caller);
+        }
+        return;
+    }
+
+    // 字段读取：this.name / obj.name 形式的字段访问
+    if node.kind() == "field_expression" {
+        if let Some(field_node) = node.child_by_field_name("field") {
+            program.field_accesses.push(cat_ir::FieldAccess {
+                caller: MethodKey::new(caller),
+                kind: cat_ir::FieldAccessKind::Read,
+                owner: node
+                    .child_by_field_name("object")
+                    .map(|n| node_text(n, source).to_string()),
+                field: node_text(field_node, source).to_string(),
+                location: to_location(file_path, source.as_bytes(), &node),
+            });
+        }
+    }
+
     let mut cursor = node.walk();
     let children: Vec<Node> = node.children(&mut cursor).collect();
     for child in children {

@@ -60,10 +60,10 @@ pub fn canonical_signature(owner: &str, name: &str, param_types: &[String]) -> S
 }
 
 /// 由标准化签名生成稳定的 MethodKey：
-/// `可读前缀@sha256 前 16 位`，重载之间必然不同，内容不变时 ID 不变。
+/// `完整规范签名@sha256 前 16 位`。保留 `#` 等分隔符，
+/// 便于 CHA/RTA 从键中还原所属类；重载之间必然不同，内容不变时 ID 不变。
 pub fn method_key(owner: &str, name: &str, param_types: &[String]) -> MethodKey {
     let canonical = canonical_signature(owner, name, param_types);
     let hash = cat_core::content_hash(canonical.as_bytes());
-    let readable = canonical.replace(['#', '(', ')', ','], "_");
-    MethodKey::new(format!("{readable}@{}", &hash[..16.min(hash.len())]))
+    MethodKey::new(format!("{canonical}@{}", &hash[..16.min(hash.len())]))
 }

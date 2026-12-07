@@ -10,6 +10,9 @@ pub struct TypeInfo {
     pub symbol: Symbol,
     pub super_class: Option<String>,
     pub interfaces: Vec<String>,
+    /// 类上的注解简单名（如 Service、RestController）。
+    #[serde(default)]
+    pub annotations: Vec<String>,
     pub methods: Vec<MethodKey>,
     pub fields: Vec<SymbolId>,
 }
@@ -55,6 +58,16 @@ pub struct CallSite {
     pub resolved_targets: Vec<MethodKey>,
 }
 
+/// 字段访问：方法体内对字段的读/写（设计文档 8.5 节 FIELD_READ/FIELD_WRITE）。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FieldAccess {
+    pub caller: MethodKey,
+    pub kind: crate::edge::FieldAccessKind,
+    pub owner: Option<String>,
+    pub field: String,
+    pub location: SourceLocation,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Program {
     pub project_id: ProjectId,
@@ -64,6 +77,7 @@ pub struct Program {
     pub symbols: Vec<Symbol>,
     pub imports: Vec<ImportInfo>,
     pub call_sites: Vec<CallSite>,
+    pub field_accesses: Vec<FieldAccess>,
 }
 
 impl Program {
@@ -76,6 +90,7 @@ impl Program {
             symbols: Vec::new(),
             imports: Vec::new(),
             call_sites: Vec::new(),
+            field_accesses: Vec::new(),
         }
     }
 }

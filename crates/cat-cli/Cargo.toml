@@ -16,6 +16,11 @@ cat-java = { path = "../cat-java" }
 cat-storage = { path = "../cat-storage" }
 cat-callgraph = { path = "../cat-callgraph" }
 cat-graph = { path = "../cat-graph" }
+cat-cfg = { path = "../cat-cfg" }
+cat-dfg = { path = "../cat-dfg" }
+cat-taint = { path = "../cat-taint" }
+cat-slicing = { path = "../cat-slicing" }
+cat-export = { path = "../cat-export" }
 clap.workspace = true
 anyhow.workspace = true
 tokio.workspace = true

@@ -13,6 +13,11 @@ members = [
     "crates/cat-dfg",
     "crates/cat-storage",
     "crates/cat-export",
+    "crates/cat-analysis",
+    "crates/cat-taint",
+    "crates/cat-slicing",
+    "crates/cat-symbol",
+    "tests",
 ]
 
 [workspace.package]

@@ -1,0 +1,11 @@
+[package]
+name = "cat-symbol"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+cat-core = { path = "../cat-core" }
+cat-ir = { path = "../cat-ir" }
+
+[dev-dependencies]
+cat-java = { path = "../cat-java" }

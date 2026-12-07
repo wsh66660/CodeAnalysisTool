@@ -1,0 +1,11 @@
+[package]
+name = "cat-slicing"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+cat-core = { path = "../cat-core" }
+cat-dfg = { path = "../cat-dfg" }
+
+[dev-dependencies]
+cat-cfg = { path = "../cat-cfg" }

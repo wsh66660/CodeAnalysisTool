@@ -57,6 +57,13 @@ pub enum EdgeKind {
     Catches,
 }
 
+/// 字段访问类型（设计文档 5.4 节 FIELD_READ / FIELD_WRITE）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum FieldAccessKind {
+    Read,
+    Write,
+}
+
 /// 调用边的分派与置信度信息。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CallEdgeMeta {

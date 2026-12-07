@@ -169,6 +169,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "776dfebd015e2d8732c684a2c71003674ccb49457b539b9e82151ba38e96dd7c"
 
 [[package]]
+name = "cat-analysis"
+version = "0.1.0"
+dependencies = [
+ "cat-callgraph",
+ "cat-core",
+ "cat-graph",
+ "cat-ir",
+ "cat-java",
+ "serde",
+]
+
+[[package]]
 name = "cat-callgraph"
 version = "0.1.0"
 dependencies = [
@@ -176,6 +188,7 @@ dependencies = [
  "cat-graph",
  "cat-ir",
  "cat-java",
+ "cat-symbol",
 ]
 
 [[package]]
@@ -194,13 +207,18 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "cat-callgraph",
+ "cat-cfg",
  "cat-core",
+ "cat-dfg",
+ "cat-export",
  "cat-graph",
  "cat-ir",
  "cat-java",
  "cat-parser",
+ "cat-slicing",
  "cat-source",
  "cat-storage",
+ "cat-taint",
  "clap",
  "serde",
  "serde_json",
@@ -227,6 +245,7 @@ dependencies = [
  "cat-core",
  "cat-ir",
  "cat-java",
+ "serde",
 ]
 
 [[package]]
@@ -276,6 +295,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "cat-slicing"
+version = "0.1.0"
+dependencies = [
+ "cat-cfg",
+ "cat-core",
+ "cat-dfg",
+]
+
+[[package]]
 name = "cat-source"
 version = "0.1.0"
 dependencies = [
@@ -303,6 +331,39 @@ dependencies = [
  "sqlx",
  "tokio",
  "tracing",
+]
+
+[[package]]
+name = "cat-symbol"
+version = "0.1.0"
+dependencies = [
+ "cat-core",
+ "cat-ir",
+ "cat-java",
+]
+
+[[package]]
+name = "cat-taint"
+version = "0.1.0"
+dependencies = [
+ "cat-core",
+ "cat-dfg",
+ "cat-graph",
+ "cat-ir",
+ "cat-java",
+ "serde",
+]
+
+[[package]]
+name = "cat-tests"
+version = "0.1.0"
+dependencies = [
+ "cat-core",
+ "cat-ir",
+ "cat-java",
+ "cat-source",
+ "cat-storage",
+ "tokio",
 ]
 
 [[package]]
