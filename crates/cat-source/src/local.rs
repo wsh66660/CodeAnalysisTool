@@ -33,7 +33,10 @@ impl SourceResolver for LocalSourceResolver {
     async fn resolve(&self, request: SourceRequest) -> CatResult<SourceFile> {
         let path = self.safe_path(&request.path)?;
         let bytes = tokio::fs::read(&path).await?;
-        let content = String::from_utf8_lossy(&bytes).into_owned();
+        // 默认只接受 UTF-8：Hash 与解析内容必须对应同一份数据。
+        let content = String::from_utf8(bytes.clone()).map_err(|_| {
+            CatError::Config(format!("file is not valid utf-8: {}", request.path))
+        })?;
         let hash = content_hash(bytes.as_slice());
         Ok(SourceFile {
             content_hash: format!("sha256:{hash}"),
@@ -59,7 +62,13 @@ impl SourceResolver for LocalSourceResolver {
     }
 }
 
+/// 大型项目默认忽略的目录（构建产物、IDE、依赖目录）。
+const IGNORED_DIRS: &[&str] = &[
+    ".git", "target", "build", "out", ".idea", ".gradle", "node_modules",
+];
+
 /// 递归枚举工作区下指定扩展名的文件（返回相对路径，使用 '/' 分隔）。
+/// 跳过 IGNORED_DIRS 与符号链接目录，避免遍历循环或扫描到工作区之外。
 pub async fn collect_files(root: &Path, extension: &str) -> CatResult<Vec<String>> {
     let mut result = Vec::new();
     let mut stack = vec![root.to_path_buf()];
@@ -67,7 +76,15 @@ pub async fn collect_files(root: &Path, extension: &str) -> CatResult<Vec<String
         let mut entries = tokio::fs::read_dir(&dir).await?;
         while let Some(entry) = entries.next_entry().await? {
             let path = entry.path();
+            let file_type = entry.file_type().await?;
+            if file_type.is_symlink() {
+                // 符号链接一律跳过，防止遍历循环或逃出工作区
+                continue;
+            }
             if path.is_dir() {
+                if IGNORED_DIRS.contains(&path.file_name().map(|s| s.to_string_lossy().to_string()).as_deref().unwrap_or("")) {
+                    continue;
+                }
                 stack.push(path);
             } else if path
                 .extension()

@@ -3,11 +3,29 @@
 //! 协议对应设计文档 3.5 节：
 //! - GET  /api/internal/source/file?projectId=&revision=&path=
 //! - POST /api/internal/source/files/batch
+//!
+//! 所有远程返回内容必须校验 project/revision/path 与 content_hash，
+//! 不能只相信服务端数据。
 
 use crate::resolver::{SourceFile, SourceRequest, SourceResolver};
-use cat_core::{CatError, CatResult};
+use cat_core::{CatError, CatResult, content_hash};
 use reqwest::Client;
+use serde::Deserialize;
 use std::time::Duration;
+
+/// 批量获取结果：区分"确实不存在"与"请求失败"。
+#[derive(Debug, Default)]
+pub struct BatchResolveResult {
+    pub files: Vec<SourceFile>,
+    pub missing: Vec<String>,
+    pub failed: Vec<SourceFetchError>,
+}
+
+#[derive(Debug)]
+pub struct SourceFetchError {
+    pub path: String,
+    pub message: String,
+}
 
 pub struct RemoteSourceResolver {
     base_url: String,
@@ -37,6 +55,50 @@ impl RemoteSourceResolver {
         }
     }
 
+    /// 校验返回内容与请求一致，且 content_hash 与本地计算的 SHA-256 一致。
+    fn validate(
+        &self,
+        request: &SourceRequest,
+        body: &RemoteFileResponse,
+        raw_bytes: usize,
+    ) -> CatResult<SourceFile> {
+        if body.project_id != request.project_id
+            || body.revision != request.revision
+            || body.path != request.path
+        {
+            return Err(CatError::Remote(format!(
+                "identity mismatch for {}: got {}/{}/{}, expected {}/{}/{}",
+                request.path, body.project_id, body.revision, body.path,
+                request.project_id, request.revision, request.path
+            )));
+        }
+        let local_hash = format!("sha256:{}", content_hash(body.content.as_bytes()));
+        if !body.content_hash.is_empty() && body.content_hash != local_hash {
+            return Err(CatError::Remote(format!(
+                "content hash mismatch for {}: server {}, local {local_hash}",
+                request.path, body.content_hash
+            )));
+        }
+        if body.size > 0 && body.size as usize != raw_bytes {
+            return Err(CatError::Remote(format!(
+                "size mismatch for {}: server {}, actual {raw_bytes}",
+                request.path, body.size
+            )));
+        }
+        Ok(SourceFile {
+            project_id: body.project_id.clone(),
+            revision: body.revision.clone(),
+            path: body.path.clone(),
+            content: body.content.clone(),
+            content_hash: if body.content_hash.is_empty() {
+                local_hash
+            } else {
+                body.content_hash.clone()
+            },
+            size: raw_bytes as u64,
+        })
+    }
+
     async fn fetch_one(&self, request: &SourceRequest) -> CatResult<SourceFile> {
         let url = format!("{}/api/internal/source/file", self.base_url);
         let mut last_error = None;
@@ -54,14 +116,8 @@ impl RemoteSourceResolver {
                         .json()
                         .await
                         .map_err(|e| CatError::Remote(e.to_string()))?;
-                    return Ok(SourceFile {
-                        project_id: body.project_id,
-                        revision: body.revision,
-                        path: body.path,
-                        content: body.content,
-                        content_hash: body.content_hash,
-                        size: body.size,
-                    });
+                    let size = body.content.len();
+                    return self.validate(request, &body, size);
                 }
                 Ok(resp) if resp.status() == reqwest::StatusCode::NOT_FOUND => {
                     return Err(CatError::SourceNotFound(request.path.clone()));
@@ -81,9 +137,69 @@ impl RemoteSourceResolver {
         }
         Err(last_error.unwrap_or_else(|| CatError::Remote("unknown error".into())))
     }
+
+    /// 真正的批量获取：单次 POST /api/internal/source/files/batch。
+    pub async fn fetch_batch(&self, requests: &[SourceRequest]) -> CatResult<BatchResolveResult> {
+        if requests.is_empty() {
+            return Ok(BatchResolveResult::default());
+        }
+        let project_id = requests[0].project_id.clone();
+        let revision = requests[0].revision.clone();
+        let paths: Vec<String> = requests.iter().map(|r| r.path.clone()).collect();
+
+        let url = format!("{}/api/internal/source/files/batch", self.base_url);
+        let mut last_error = None;
+        for _ in 0..=self.retry_count {
+            let req = self.add_auth(self.client.post(&url)).json(&serde_json::json!({
+                "projectId": project_id,
+                "revision": revision,
+                "paths": paths,
+            }));
+            match req.send().await {
+                Ok(resp) if resp.status().is_success() => {
+                    let body: RemoteBatchResponse = resp
+                        .json()
+                        .await
+                        .map_err(|e| CatError::Remote(e.to_string()))?;
+                    let mut result = BatchResolveResult {
+                        missing: body.missing,
+                        ..BatchResolveResult::default()
+                    };
+                    for file in body.files {
+                        let request = SourceRequest {
+                            project_id: project_id.clone(),
+                            revision: revision.clone(),
+                            path: file.path.clone(),
+                        };
+                        let size = file.content.len();
+                        match self.validate(&request, &file, size) {
+                            Ok(validated) => result.files.push(validated),
+                            Err(e) => result.failed.push(SourceFetchError {
+                                path: file.path,
+                                message: e.to_string(),
+                            }),
+                        }
+                    }
+                    return Ok(result);
+                }
+                Ok(resp) => {
+                    last_error = Some(CatError::Remote(format!(
+                        "batch api returned {}",
+                        resp.status()
+                    )));
+                }
+                Err(e) => {
+                    last_error = Some(CatError::Remote(e.to_string()));
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(300)).await;
+        }
+        Err(last_error.unwrap_or_else(|| CatError::Remote("unknown error".into())))
+    }
 }
 
-#[derive(Debug, serde::Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct RemoteFileResponse {
     #[serde(default)]
     project_id: String,
@@ -91,9 +207,18 @@ struct RemoteFileResponse {
     revision: String,
     path: String,
     content: String,
+    #[serde(default)]
     content_hash: String,
     #[serde(default)]
     size: u64,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RemoteBatchResponse {
+    files: Vec<RemoteFileResponse>,
+    #[serde(default)]
+    missing: Vec<String>,
 }
 
 #[async_trait::async_trait]
@@ -102,21 +227,36 @@ impl SourceResolver for RemoteSourceResolver {
         self.fetch_one(&request).await
     }
 
+    /// 批量接口优先；服务端不支持批量时回退到逐个请求。
     async fn resolve_batch(
         &self,
         requests: Vec<SourceRequest>,
     ) -> CatResult<Vec<SourceFile>> {
-        let mut files = Vec::with_capacity(requests.len());
-        // 简单分批逐个请求；批量接口由 Spring Boot 侧提供时切换为单次 POST。
-        for request in &requests {
-            match self.fetch_one(request).await {
-                Ok(file) => files.push(file),
-                Err(CatError::SourceNotFound(path)) => {
-                    tracing::warn!(path, "remote file missing");
+        match self.fetch_batch(&requests).await {
+            Ok(result) => {
+                for missing in &result.missing {
+                    tracing::warn!(path = %missing, "remote file missing");
                 }
-                Err(e) => return Err(e),
+                for failed in &result.failed {
+                    tracing::warn!(path = %failed.path, error = %failed.message, "remote file failed");
+                }
+                Ok(result.files)
             }
+            Err(CatError::Remote(_)) => {
+                // 批量接口不可用时回退为逐个请求
+                let mut files = Vec::with_capacity(requests.len());
+                for request in &requests {
+                    match self.fetch_one(request).await {
+                        Ok(file) => files.push(file),
+                        Err(CatError::SourceNotFound(path)) => {
+                            tracing::warn!(path, "remote file missing");
+                        }
+                        Err(e) => return Err(e),
+                    }
+                }
+                Ok(files)
+            }
+            Err(e) => Err(e),
         }
-        Ok(files)
     }
 }

@@ -245,9 +245,11 @@ dependencies = [
 name = "cat-storage"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
  "cat-core",
  "cat-ir",
  "chrono",
+ "serde",
  "serde_json",
  "sqlx",
  "tokio",

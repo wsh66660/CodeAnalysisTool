@@ -10,6 +10,8 @@ pub enum SymbolKind {
     Class,
     Interface,
     Enum,
+    Annotation,
+    Record,
     Method,
     Constructor,
     Field,

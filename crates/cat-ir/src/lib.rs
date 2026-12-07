@@ -10,5 +10,5 @@ pub mod symbol;
 
 pub use edge::{CallEdgeMeta, Confidence, DispatchType, EdgeKind, IrEdge, IrNode, IrNodeKind};
 pub use location::SourceLocation;
-pub use program::{MethodInfo, ParameterInfo, Program, TypeInfo};
+pub use program::{CallSite, ImportInfo, MethodInfo, ParameterInfo, Program, TypeInfo};
 pub use symbol::{Symbol, SymbolKind};

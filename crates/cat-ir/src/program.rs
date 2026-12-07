@@ -32,6 +32,29 @@ pub struct MethodInfo {
     pub body_range: Option<(u32, u32)>,
 }
 
+/// Import 索引：Java 类型解析依赖 import 建立短名到全限定名映射。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ImportInfo {
+    pub name: String,
+    pub is_static: bool,
+    pub is_wildcard: bool,
+    pub location: SourceLocation,
+}
+
+/// 调用点：Call Graph 的原始输入。
+///
+/// `resolved_targets` 允许为空（unresolved）或有多个候选（动态分派）。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CallSite {
+    pub caller: MethodKey,
+    pub method_name: String,
+    pub receiver: Option<String>,
+    pub arguments: Vec<String>,
+    pub location: SourceLocation,
+    pub dispatch_type: crate::edge::DispatchType,
+    pub resolved_targets: Vec<MethodKey>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Program {
     pub project_id: ProjectId,
@@ -39,6 +62,8 @@ pub struct Program {
     pub types: Vec<TypeInfo>,
     pub methods: Vec<MethodInfo>,
     pub symbols: Vec<Symbol>,
+    pub imports: Vec<ImportInfo>,
+    pub call_sites: Vec<CallSite>,
 }
 
 impl Program {
@@ -49,6 +74,8 @@ impl Program {
             types: Vec::new(),
             methods: Vec::new(),
             symbols: Vec::new(),
+            imports: Vec::new(),
+            call_sites: Vec::new(),
         }
     }
 }

@@ -59,7 +59,29 @@ fn walk(
 ) -> CatResult<()> {
     let kind = node.kind();
     match kind {
-        "class_declaration" | "interface_declaration" | "enum_declaration" | "annotation_type_declaration" => {
+        "import_declaration" => {
+            let text = node_text(node, source).trim().to_string();
+            let is_static = text.contains("import static");
+            let is_wildcard = text.contains(".*;");
+            let name = text
+                .trim_start_matches("import")
+                .trim_start_matches("static")
+                .trim()
+                .trim_end_matches(';')
+                .trim()
+                .to_string();
+            if !name.is_empty() {
+                program.imports.push(cat_ir::ImportInfo {
+                    name,
+                    is_static,
+                    is_wildcard,
+                    location: to_location(file_path, source.as_bytes(), &node),
+                });
+            }
+            return Ok(());
+        }
+        "class_declaration" | "interface_declaration" | "enum_declaration"
+        | "annotation_type_declaration" | "record_declaration" => {
             let name_node = node
                 .child_by_field_name("name")
                 .ok_or_else(|| cat_core::CatError::Parse {
@@ -73,11 +95,12 @@ fn walk(
                 "class_declaration" => SymbolKind::Class,
                 "interface_declaration" => SymbolKind::Interface,
                 "enum_declaration" => SymbolKind::Enum,
-                _ => SymbolKind::Class,
+                "record_declaration" => SymbolKind::Record,
+                _ => SymbolKind::Annotation,
             };
             let symbol = Symbol {
                 id: cat_core::SymbolId::new(fq_name.clone()),
-                kind: symbol_kind,
+                kind: symbol_kind.clone(),
                 qualified_name: fq_name.clone(),
                 name: name.clone(),
                 owner: None,
@@ -97,7 +120,7 @@ fn walk(
             program.types.push(TypeInfo {
                 symbol: Symbol {
                     id: cat_core::SymbolId::new(fq_name.clone()),
-                    kind: SymbolKind::Class,
+                    kind: symbol_kind.clone(),
                     qualified_name: fq_name.clone(),
                     name,
                     owner: None,
@@ -185,7 +208,11 @@ fn walk(
             program.methods.push(method);
             program.symbols.push(symbol);
 
-            // 继续遍历方法体（收集调用点交给后续 Call Graph 阶段）
+            // 提取方法体内的调用点，供后续 Call Graph 解析使用
+            if let Some(body) = body {
+                collect_call_sites(program, body, source, file_path, &fq);
+            }
+            // 继续遍历方法体（嵌套类型声明等）
             walk_children(program, node, source, file_path, package, class_stack)?;
             return Ok(());
         }
@@ -241,4 +268,59 @@ fn walk_children(
         walk(program, child, source, file_path, package, class_stack)?;
     }
     Ok(())
+}
+
+/// 递归收集方法体中的 method_invocation 调用点。
+/// resolved_targets 留空：目标解析由后续 Call Graph（CHA/RTA）完成。
+fn collect_call_sites(
+    program: &mut Program,
+    node: Node<'_>,
+    source: &str,
+    file_path: &str,
+    caller: &str,
+) {
+    if node.kind() == "method_invocation" {
+        let method_name = node
+            .child_by_field_name("name")
+            .map(|n| node_text(n, source).to_string())
+            .unwrap_or_default();
+        let receiver = node
+            .child_by_field_name("object")
+            .map(|n| node_text(n, source).to_string());
+        let dispatch_type = if receiver.is_none() {
+            cat_ir::DispatchType::Virtual
+        } else if receiver
+            .as_deref()
+            .map(|r| r.chars().next().map(|c| c.is_uppercase()).unwrap_or(false))
+            .unwrap_or(false)
+        {
+            // 大写开头接收者大概率是类名 → 静态调用
+            cat_ir::DispatchType::Static
+        } else {
+            cat_ir::DispatchType::Virtual
+        };
+        let arguments = node
+            .child_by_field_name("arguments")
+            .map(|args| {
+                let mut ac = args.walk();
+                args.children(&mut ac)
+                    .map(|c| node_text(c, source).to_string())
+                    .collect()
+            })
+            .unwrap_or_default();
+        program.call_sites.push(cat_ir::CallSite {
+            caller: MethodKey::new(caller),
+            method_name,
+            receiver,
+            arguments,
+            location: to_location(file_path, source.as_bytes(), &node),
+            dispatch_type,
+            resolved_targets: Vec::new(),
+        });
+    }
+    let mut cursor = node.walk();
+    let children: Vec<Node> = node.children(&mut cursor).collect();
+    for child in children {
+        collect_call_sites(program, child, source, file_path, caller);
+    }
 }

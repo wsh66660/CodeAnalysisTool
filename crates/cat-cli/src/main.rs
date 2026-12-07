@@ -4,13 +4,13 @@
 
 mod commands;
 
-use cat_core::{Project, Revision};
+use cat_core::{AnalysisStatus, Project, Revision, ScanStatistics};
 use cat_ir::Program;
 use cat_java::parse_file;
 use cat_source::{LocalSourceResolver, SourceRequest, SourceResolver};
 use cat_storage::SqliteRepository;
 use clap::Parser;
-use commands::{Commands, Cli, QueryCommands};
+use commands::{Cli, Commands, QueryCommands};
 use std::path::Path;
 
 #[tokio::main]
@@ -63,6 +63,7 @@ async fn init(project_id: &str, name: &str, language: &str) -> anyhow::Result<()
     Ok(())
 }
 
+/// 扫描源码目录：机器可读结果只输出到 stdout，进度日志输出到 stderr。
 async fn scan(
     project_id: &str,
     source_dir: &str,
@@ -71,8 +72,12 @@ async fn scan(
 ) -> anyhow::Result<()> {
     let resolver = LocalSourceResolver::new(source_dir);
     let paths = cat_source::collect_files(Path::new(source_dir), "java").await?;
-    println!("discovered {} java files", paths.len());
+    eprintln!("discovered {} java files", paths.len());
 
+    let mut statistics = ScanStatistics {
+        discovered_files: paths.len(),
+        ..ScanStatistics::default()
+    };
     let mut program = Program::new(project_id.to_string().into(), Revision::new(revision));
     for path in &paths {
         let file = match resolver
@@ -86,19 +91,37 @@ async fn scan(
             Ok(file) => file,
             Err(e) => {
                 eprintln!("warn: skip {}: {e}", path);
+                statistics.skipped_files += 1;
                 continue;
             }
         };
-        if let Err(e) = parse_file(&mut program, path, &file.content) {
-            eprintln!("warn: parse {}: {e}", path);
+        match parse_file(&mut program, path, &file.content) {
+            Ok(()) => statistics.parsed_files += 1,
+            Err(e) => {
+                eprintln!("warn: parse {}: {e}", path);
+                statistics.failed_files += 1;
+            }
         }
     }
-    println!(
+    eprintln!(
         "parsed: {} types, {} methods, {} symbols",
         program.types.len(),
         program.methods.len(),
         program.symbols.len()
     );
+
+    let status = statistics.status();
+    if status == AnalysisStatus::Failed {
+        // 关键阶段失败，无法形成有效索引，不写入半成品数据。
+        let result = serde_json::json!({
+            "projectId": project_id,
+            "revision": revision,
+            "status": status,
+            "statistics": statistics,
+        });
+        println!("{}", serde_json::to_string_pretty(&result)?);
+        return Ok(());
+    }
 
     if let Some(parent) = Path::new(db_path).parent() {
         tokio::fs::create_dir_all(parent).await?;
@@ -108,19 +131,14 @@ async fn scan(
     let version_id = format!("v-{}", uuid_like(revision));
     repo.create_version(&version_id, project_id, revision, None)
         .await?;
-    repo.save_program(&version_id, &program).await?;
+    repo.save_program(&version_id, &program, "READY").await?;
 
     let result = serde_json::json!({
         "projectId": project_id,
         "revision": revision,
         "versionId": version_id,
-        "status": "COMPLETED",
-        "statistics": {
-            "files": paths.len(),
-            "types": program.types.len(),
-            "methods": program.methods.len(),
-            "symbols": program.symbols.len(),
-        }
+        "status": status,
+        "statistics": statistics,
     });
     println!("{}", serde_json::to_string_pretty(&result)?);
     Ok(())
@@ -136,11 +154,10 @@ async fn query_symbols(
     let version_id = format!("v-{}", uuid_like(revision));
     let rows = repo.find_symbols(project_id, &version_id, pattern).await?;
     for row in rows {
-        let symbol_type = cat_storage::row_string(&row, "symbol_type");
-        let qualified_name = cat_storage::row_string(&row, "qualified_name");
-        let file_path = cat_storage::row_string(&row, "file_path");
-        let start_line = cat_storage::row_i64(&row, "start_line");
-        println!("{symbol_type}\t{qualified_name}\t{file_path}:{start_line}");
+        println!(
+            "{}\t{}\t{}:{}",
+            row.symbol_type, row.qualified_name, row.file_path, row.start_line
+        );
     }
     Ok(())
 }
