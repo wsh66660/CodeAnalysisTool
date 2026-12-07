@@ -2,6 +2,10 @@
 //!
 //! 图分析在内存中执行（cat-cpg 阶段），数据库只承担持久化与版本管理。
 
+pub mod mysql;
+
+pub use mysql::MysqlRepository;
+
 use cat_core::{CatError, CatResult};
 use cat_ir::Program;
 use sqlx::sqlite::{SqliteJournalMode, SqlitePool, SqlitePoolOptions, SqliteRow};

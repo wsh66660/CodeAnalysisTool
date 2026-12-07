@@ -198,6 +198,57 @@ impl<'a> Builder<'a> {
                 self.edge(entry, EXIT_SENTINEL, FlowKind::Exception);
                 self.new_block()
             }
+            "try_statement" => {
+                // try body 的块范围 [try_entry..end) 向每个 catch 建异常边
+                self.add_stmt(entry, "try".to_string());
+                let start = self.blocks.len();
+                let body = node.child_by_field_name("block");
+                let mut current = entry;
+                if let Some(b) = body {
+                    current = self.build_stmt(b, entry);
+                }
+                let end = self.blocks.len();
+                let merge = self.new_block();
+                self.edge(current, merge, FlowKind::Normal);
+
+                let mut cc = node.walk();
+                let children: Vec<tree_sitter::Node> = node.children(&mut cc).collect();
+                for child in children {
+                    if child.kind() != "catch_clause" {
+                        continue;
+                    }
+                    let catch_block = self.new_block();
+                    let param = child
+                        .child_by_field_name("parameter")
+                        .map(|p| stmt_text(p, self.source))
+                        .unwrap_or_default();
+                    self.add_stmt(catch_block, format!("catch ({param})"));
+                    // 异常边：try body 内所有块都可能抛出异常进入 catch
+                    for blk in entry..end {
+                        self.edge(blk, catch_block, FlowKind::Exception);
+                    }
+                    let catch_end = child
+                        .child_by_field_name("body")
+                        .map(|b| self.build_stmt(b, catch_block))
+                        .unwrap_or(catch_block);
+                    self.edge(catch_end, merge, FlowKind::Normal);
+                }
+
+                // finally_clause：按顺序流接在 merge 之后
+                let mut fc = node.walk();
+                let fchildren: Vec<tree_sitter::Node> = node.children(&mut fc).collect();
+                for child in fchildren {
+                    if child.kind() == "finally_clause" {
+                        let mut inner = child.walk();
+                        for part in child.children(&mut inner) {
+                            if part.kind() == "block" {
+                                return self.build_stmt(part, merge);
+                            }
+                        }
+                    }
+                }
+                merge
+            }
             "block" => {
                 self.build_seq(node, entry)
             }
@@ -309,5 +360,36 @@ mod tests {
             .successors
             .iter()
             .any(|(s, k)| s == &exit && *k == FlowKind::Return)));
+    }
+
+    #[test]
+    fn try_catch_produces_exception_edges() {
+        let src = r#"
+            class A {
+                int f() {
+                    try {
+                        return compute();
+                    } catch (RuntimeException e) {
+                        return -1;
+                    }
+                }
+            }
+        "#;
+        let cfg = build_cfg("A.java", src, "f").unwrap();
+        let exception_edges: Vec<&(usize, FlowKind)> = cfg
+            .blocks
+            .iter()
+            .flat_map(|b| b.successors.iter())
+            .filter(|(_, k)| *k == FlowKind::Exception)
+            .collect();
+        assert!(
+            !exception_edges.is_empty(),
+            "try body 到 catch 应存在 EXCEPTION 边"
+        );
+        // catch 块正常结束后应汇合到后续流
+        assert!(cfg.blocks.iter().any(|b| b
+            .successors
+            .iter()
+            .any(|(_, k)| *k == FlowKind::Normal)));
     }
 }

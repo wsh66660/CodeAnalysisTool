@@ -1,0 +1,9 @@
+[package]
+name = "cat-export"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+cat-core = { path = "../cat-core" }
+serde.workspace = true
+serde_json.workspace = true

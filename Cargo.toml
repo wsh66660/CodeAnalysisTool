@@ -12,6 +12,7 @@ members = [
     "crates/cat-cfg",
     "crates/cat-dfg",
     "crates/cat-storage",
+    "crates/cat-export",
 ]
 
 [workspace.package]

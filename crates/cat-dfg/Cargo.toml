@@ -7,3 +7,6 @@ edition.workspace = true
 cat-core = { path = "../cat-core" }
 cat-ir = { path = "../cat-ir" }
 cat-cfg = { path = "../cat-cfg" }
+
+[dev-dependencies]
+cat-java = { path = "../cat-java" }

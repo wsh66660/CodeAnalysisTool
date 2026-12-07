@@ -25,6 +25,9 @@ pub enum CatError {
     #[error("config error: {0}")]
     Config(String),
 
+    #[error("json error: {0}")]
+    Json(String),
+
     #[error("io error: {0}")]
     Io(#[from] std::io::Error),
 }

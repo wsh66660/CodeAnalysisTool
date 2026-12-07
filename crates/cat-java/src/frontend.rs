@@ -319,6 +319,33 @@ fn collect_call_sites(
             resolved_targets: Vec::new(),
         });
     }
+    // 对象创建：构造器调用点，RTA 用它收集实例化类型集合
+    if node.kind() == "object_creation_expression" {
+        let type_name = node
+            .child_by_field_name("type")
+            .map(|n| node_text(n, source).to_string())
+            .unwrap_or_default();
+        if !type_name.is_empty() {
+            let arguments = node
+                .child_by_field_name("arguments")
+                .map(|args| {
+                    let mut ac = args.walk();
+                    args.children(&mut ac)
+                        .map(|c| node_text(c, source).to_string())
+                        .collect()
+                })
+                .unwrap_or_default();
+            program.call_sites.push(cat_ir::CallSite {
+                caller: MethodKey::new(caller),
+                method_name: type_name,
+                receiver: None,
+                arguments,
+                location: to_location(file_path, source.as_bytes(), &node),
+                dispatch_type: cat_ir::DispatchType::Constructor,
+                resolved_targets: Vec::new(),
+            });
+        }
+    }
     let mut cursor = node.walk();
     let children: Vec<Node> = node.children(&mut cursor).collect();
     for child in children {

@@ -8,8 +8,12 @@
 //!
 //! 别名、对象字段与集合传播属于后续增强，不在本模块猜测。
 
+pub mod cross_method;
+
 use cat_cfg::ControlFlowGraph;
 use std::collections::{BTreeMap, BTreeSet};
+
+pub use cross_method::{cross_method_edges, CrossEdgeKind, CrossMethodEdge};
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct DefUseEdge {

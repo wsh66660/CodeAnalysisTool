@@ -226,6 +226,16 @@ dependencies = [
  "cat-cfg",
  "cat-core",
  "cat-ir",
+ "cat-java",
+]
+
+[[package]]
+name = "cat-export"
+version = "0.1.0"
+dependencies = [
+ "cat-core",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
