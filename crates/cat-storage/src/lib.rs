@@ -15,6 +15,15 @@ pub struct SqliteRepository {
     pool: SqlitePool,
 }
 
+/// 类型依赖关系行：source_type 对 target_type 的 EXTENDS/IMPLEMENTS 依赖。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TypeDependencyRow {
+    pub source_type: String,
+    pub target_type: String,
+    pub relation_type: String,
+    pub source_file: String,
+}
+
 impl SqliteRepository {
     pub async fn connect(url: &str) -> CatResult<Self> {
         let pool = SqlitePoolOptions::new()
@@ -144,6 +153,20 @@ impl SqliteRepository {
                 edge_type TEXT NOT NULL,
                 properties TEXT,
                 PRIMARY KEY (project_id, version_id, id)
+            )",
+        )
+        .execute(&self.pool)
+        .await
+        .map_err(db)?;
+        sqlx::query(
+            "CREATE TABLE IF NOT EXISTS type_dependencies (
+                project_id TEXT NOT NULL,
+                version_id TEXT NOT NULL,
+                source_type TEXT NOT NULL,
+                target_type TEXT NOT NULL,
+                relation_type TEXT NOT NULL,
+                source_file TEXT NOT NULL,
+                PRIMARY KEY (project_id, version_id, source_type, target_type, relation_type)
             )",
         )
         .execute(&self.pool)
@@ -514,6 +537,158 @@ impl SqliteRepository {
             .map_err(db)?;
         }
         tx.commit().await.map_err(db)
+    }
+
+    /// O47：保存类型依赖关系（INSERT OR REPLACE：同键幂等）。
+    pub async fn save_type_dependencies(
+        &self,
+        project_id: &str,
+        version_id: &str,
+        rows: &[TypeDependencyRow],
+    ) -> CatResult<()> {
+        let mut tx = self
+            .pool
+            .begin()
+            .await
+            .map_err(|e| CatError::Storage(e.to_string()))?;
+        for row in rows {
+            sqlx::query(
+                "INSERT OR REPLACE INTO type_dependencies \
+                 (project_id, version_id, source_type, target_type, relation_type, source_file) \
+                 VALUES (?, ?, ?, ?, ?, ?)",
+            )
+            .bind(project_id)
+            .bind(version_id)
+            .bind(&row.source_type)
+            .bind(&row.target_type)
+            .bind(&row.relation_type)
+            .bind(&row.source_file)
+            .execute(&mut *tx)
+            .await
+            .map_err(db)?;
+        }
+        tx.commit()
+            .await
+            .map_err(|e| CatError::Storage(e.to_string()))
+    }
+
+    /// O47：复制基线版本的类型依赖（增量扫描）。
+    pub async fn copy_type_dependencies(
+        &self,
+        project_id: &str,
+        base_version_id: &str,
+        new_version_id: &str,
+    ) -> CatResult<u64> {
+        let result = sqlx::query(
+            "INSERT OR REPLACE INTO type_dependencies \
+             (project_id, version_id, source_type, target_type, relation_type, source_file) \
+             SELECT project_id, ?, source_type, target_type, relation_type, source_file \
+             FROM type_dependencies WHERE project_id = ? AND version_id = ?",
+        )
+        .bind(new_version_id)
+        .bind(project_id)
+        .bind(base_version_id)
+        .execute(&self.pool)
+        .await
+        .map_err(db)?;
+        Ok(result.rows_affected())
+    }
+
+    /// O47：查询指定文件集合的类型依赖（失效闭包：文件删除后仍可查其历史依赖）。
+    pub async fn get_type_dependencies_for_files(
+        &self,
+        project_id: &str,
+        version_id: &str,
+        paths: &[String],
+    ) -> CatResult<Vec<TypeDependencyRow>> {
+        let mut rows_out = Vec::new();
+        for path in paths {
+            let rows = sqlx::query(
+                "SELECT source_type, target_type, relation_type, source_file \
+                 FROM type_dependencies \
+                 WHERE project_id = ? AND version_id = ? AND source_file = ?",
+            )
+            .bind(project_id)
+            .bind(version_id)
+            .bind(path)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(db)?;
+            for row in rows {
+                rows_out.push(TypeDependencyRow {
+                    source_type: row.try_get(0).unwrap_or_default(),
+                    target_type: row.try_get(1).unwrap_or_default(),
+                    relation_type: row.try_get(2).unwrap_or_default(),
+                    source_file: row.try_get(3).unwrap_or_default(),
+                });
+            }
+        }
+        Ok(rows_out)
+    }
+
+    /// O47：删除指定文件集合的类型依赖（增量失效）。
+    pub async fn delete_type_dependencies_for_files(
+        &self,
+        project_id: &str,
+        version_id: &str,
+        paths: &[String],
+    ) -> CatResult<()> {
+        let mut tx = self
+            .pool
+            .begin()
+            .await
+            .map_err(|e| CatError::Storage(e.to_string()))?;
+        for path in paths {
+            sqlx::query(
+                "DELETE FROM type_dependencies \
+                 WHERE project_id = ? AND version_id = ? AND source_file = ?",
+            )
+            .bind(project_id)
+            .bind(version_id)
+            .bind(path)
+            .execute(&mut *tx)
+            .await
+            .map_err(db)?;
+        }
+        tx.commit()
+            .await
+            .map_err(|e| CatError::Storage(e.to_string()))
+    }
+
+    /// O48：基于类型名的精确失效。`{qn}#%` 匹配默认包全限定名，
+    /// `%.{qn}#%` 匹配任意包前缀下的同名类型（target_id/source_id 均检查）。
+    /// 替代简单类名模糊匹配，避免同名类误删。
+    pub async fn delete_edges_for_types(
+        &self,
+        project_id: &str,
+        version_id: &str,
+        type_qnames: &[String],
+    ) -> CatResult<()> {
+        let mut tx = self
+            .pool
+            .begin()
+            .await
+            .map_err(|e| CatError::Storage(e.to_string()))?;
+        for qn in type_qnames {
+            sqlx::query(
+                "DELETE FROM graph_edges \
+                 WHERE project_id = ? AND version_id = ? \
+                 AND (target_id LIKE ? OR source_id LIKE ? \
+                      OR target_id LIKE ? OR source_id LIKE ?)",
+            )
+            .bind(project_id)
+            .bind(version_id)
+            .bind(format!("{qn}#%"))
+            .bind(format!("{qn}#%"))
+            .bind(format!("%.{qn}#%"))
+            .bind(format!("%.{qn}#%"))
+            .execute(&mut *tx)
+            .await
+            .map_err(db)?;
+        }
+        tx.commit()
+            .await
+            .map_err(|e| CatError::Storage(e.to_string()))
     }
 
     /// 增量扫描：删除已变更文件对应类的旧调用边（按类简单名匹配边端点）。
@@ -901,16 +1076,12 @@ impl DatabaseConfig {
     }
 }
 
-/// MySQL 后端尚未实现的特性统一返回明确错误，不静默降级。
+/// O50：统一分发到具体后端——SQLite 与 MySQL 实现同名方法。
 macro_rules! delegate {
     ($self:expr, $method:ident ( $($arg:expr),* ), $feature:literal) => {
         match $self {
             StorageHandle::Sqlite(repo) => repo.$method($($arg),*).await,
-            StorageHandle::Mysql(_) => {
-                Err(CatError::Config(
-                    concat!("MySQL backend does not yet support: ", $feature).to_string(),
-                ))
-            }
+            StorageHandle::Mysql(repo) => repo.$method($($arg),*).await,
         }
     };
 }
@@ -1033,6 +1204,71 @@ impl StorageHandle {
             self,
             copy_graph_edges(project_id, base_version_id, new_version_id),
             "copy_graph_edges"
+        )
+    }
+
+    pub async fn save_type_dependencies(
+        &self,
+        project_id: &str,
+        version_id: &str,
+        rows: &[TypeDependencyRow],
+    ) -> CatResult<()> {
+        delegate!(
+            self,
+            save_type_dependencies(project_id, version_id, rows),
+            "save_type_dependencies"
+        )
+    }
+
+    pub async fn copy_type_dependencies(
+        &self,
+        project_id: &str,
+        base_version_id: &str,
+        new_version_id: &str,
+    ) -> CatResult<u64> {
+        delegate!(
+            self,
+            copy_type_dependencies(project_id, base_version_id, new_version_id),
+            "copy_type_dependencies"
+        )
+    }
+
+    pub async fn get_type_dependencies_for_files(
+        &self,
+        project_id: &str,
+        version_id: &str,
+        paths: &[String],
+    ) -> CatResult<Vec<TypeDependencyRow>> {
+        delegate!(
+            self,
+            get_type_dependencies_for_files(project_id, version_id, paths),
+            "get_type_dependencies_for_files"
+        )
+    }
+
+    pub async fn delete_type_dependencies_for_files(
+        &self,
+        project_id: &str,
+        version_id: &str,
+        paths: &[String],
+    ) -> CatResult<()> {
+        delegate!(
+            self,
+            delete_type_dependencies_for_files(project_id, version_id, paths),
+            "delete_type_dependencies_for_files"
+        )
+    }
+
+    pub async fn delete_edges_for_types(
+        &self,
+        project_id: &str,
+        version_id: &str,
+        type_qnames: &[String],
+    ) -> CatResult<()> {
+        delegate!(
+            self,
+            delete_edges_for_types(project_id, version_id, type_qnames),
+            "delete_edges_for_types"
         )
     }
 

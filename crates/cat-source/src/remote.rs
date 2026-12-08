@@ -78,13 +78,14 @@ impl RemoteSourceResolver {
             )));
         }
         let local_hash = format!("sha256:{}", content_hash(body.content.as_bytes()));
-        if !body.content_hash.is_empty() && body.content_hash != local_hash {
+        // 空值不允许绕过校验：协议要求服务端返回真实 hash 与 size
+        if body.content_hash.is_empty() || body.content_hash != local_hash {
             return Err(CatError::Remote(format!(
                 "content hash mismatch for {}: server {}, local {local_hash}",
                 request.path, body.content_hash
             )));
         }
-        if body.size > 0 && body.size as usize != raw_bytes {
+        if body.size == 0 || body.size as usize != raw_bytes {
             return Err(CatError::Remote(format!(
                 "size mismatch for {}: server {}, actual {raw_bytes}",
                 request.path, body.size
@@ -124,6 +125,28 @@ impl RemoteSourceResolver {
                 }
                 Ok(resp) if resp.status() == reqwest::StatusCode::NOT_FOUND => {
                     return Err(CatError::SourceNotFound(request.path.clone()));
+                }
+                Ok(resp) if resp.status().is_client_error() => {
+                    // 400/401/403 等客户端错误重试没有意义，立即失败
+                    return Err(CatError::Remote(format!(
+                        "source api returned {} for {} (not retryable)",
+                        resp.status(),
+                        request.path
+                    )));
+                }
+                Ok(resp) if resp.status() == reqwest::StatusCode::TOO_MANY_REQUESTS => {
+                    // 遵循 Retry-After 头（秒），缺省回退 1 秒
+                    let wait = resp
+                        .headers()
+                        .get("Retry-After")
+                        .and_then(|v| v.to_str().ok())
+                        .and_then(|v| v.parse::<u64>().ok())
+                        .unwrap_or(1);
+                    last_error = Some(CatError::Remote(format!(
+                        "source api rate limited for {}",
+                        request.path
+                    )));
+                    tokio::time::sleep(Duration::from_secs(wait)).await;
                 }
                 Ok(resp) => {
                     last_error = Some(CatError::Remote(format!(
@@ -217,6 +240,23 @@ impl RemoteSourceResolver {
                     }
                     return Ok(result);
                 }
+                Ok(resp) if resp.status().is_client_error() => {
+                    // 400/401/403 等客户端错误重试没有意义，立即失败
+                    return Err(CatError::Remote(format!(
+                        "batch api returned {} (not retryable)",
+                        resp.status()
+                    )));
+                }
+                Ok(resp) if resp.status() == reqwest::StatusCode::TOO_MANY_REQUESTS => {
+                    let wait = resp
+                        .headers()
+                        .get("Retry-After")
+                        .and_then(|v| v.to_str().ok())
+                        .and_then(|v| v.parse::<u64>().ok())
+                        .unwrap_or(1);
+                    last_error = Some(CatError::Remote("batch api rate limited".into()));
+                    tokio::time::sleep(Duration::from_secs(wait)).await;
+                }
                 Ok(resp) => {
                     last_error = Some(CatError::Remote(format!(
                         "batch api returned {}",
@@ -231,6 +271,57 @@ impl RemoteSourceResolver {
         }
         Err(last_error.unwrap_or_else(|| CatError::Remote("unknown error".into())))
     }
+
+    /// 获取项目指定 Revision 的源码文件清单（GET /api/internal/source/manifest）。
+    /// 用于发现远程独有、本地不存在的文件，使远程源码真正参与文件发现。
+    pub async fn fetch_manifest(
+        &self,
+        project_id: &str,
+        revision: &str,
+    ) -> CatResult<Vec<ManifestEntry>> {
+        let url = format!("{}/api/internal/source/manifest", self.base_url);
+        let resp = self
+            .add_auth(self.client.get(&url))
+            .query(&[("projectId", project_id), ("revision", revision)])
+            .send()
+            .await
+            .map_err(|e| CatError::Remote(e.to_string()))?;
+        if !resp.status().is_success() {
+            return Err(CatError::Remote(format!(
+                "manifest api returned {}",
+                resp.status()
+            )));
+        }
+        let manifest: SourceManifest = resp
+            .json()
+            .await
+            .map_err(|e| CatError::Remote(e.to_string()))?;
+        if manifest.project_id != project_id || manifest.revision != revision {
+            return Err(CatError::Remote(format!(
+                "manifest identity mismatch: got {}/{}, expected {}/{}",
+                manifest.project_id, manifest.revision, project_id, revision
+            )));
+        }
+        Ok(manifest.files)
+    }
+}
+
+/// Manifest 清单条目：路径 + 内容哈希（不含文件正文）。
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ManifestEntry {
+    pub path: String,
+    #[serde(rename = "contentHash")]
+    pub content_hash: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SourceManifest {
+    project_id: String,
+    revision: String,
+    #[serde(default)]
+    files: Vec<ManifestEntry>,
 }
 
 #[derive(Debug, Clone, Deserialize)]

@@ -15,11 +15,16 @@ impl LocalSourceResolver {
     }
 
     /// 防路径穿越：解析后的路径必须仍在 root 内。
+    /// 错误分类：NotFound 报 SourceNotFound（允许回退）；权限/IO 等硬错误上抛。
     fn safe_path(&self, relative: &str) -> CatResult<PathBuf> {
         let joined = self.root.join(relative);
-        let canonical = joined
-            .canonicalize()
-            .map_err(|_| CatError::SourceNotFound(relative.to_string()))?;
+        let canonical = joined.canonicalize().map_err(|e| {
+            if e.kind() == std::io::ErrorKind::NotFound {
+                CatError::SourceNotFound(relative.to_string())
+            } else {
+                CatError::Io(e)
+            }
+        })?;
         let root_canonical = self.root.canonicalize()?;
         if !canonical.starts_with(&root_canonical) {
             return Err(CatError::SourceNotFound(relative.to_string()));

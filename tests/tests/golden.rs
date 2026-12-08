@@ -115,7 +115,8 @@ fn walkdir(root: &Path) -> Vec<std::path::PathBuf> {
 
 #[test]
 fn incremental_result_matches_full_scan() {
-    let tmp = std::env::temp_dir().join("cat-golden-test");
+    // 唯一临时目录：避免并发测试进程互相删除/覆盖数据
+    let tmp = std::env::temp_dir().join(format!("cat-golden-test-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&tmp);
     let workspace = tmp.join("ws");
     copy_dir(
