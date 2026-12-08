@@ -4,7 +4,6 @@
 //! setter（`x.setFoo(v)` → v 流入 x.foo）与 getter（`v = x.getFoo()`
 //! → x.foo 流入 v 的返回值）。集合元素与别名传播属于后续增强。
 
-use cat_core::MethodKey;
 use cat_ir::CallSite;
 
 #[derive(Debug, Clone, PartialEq, Eq)]

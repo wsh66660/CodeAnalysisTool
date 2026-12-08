@@ -51,6 +51,9 @@ pub enum Commands {
         /// 行格式为 `M<TAB>path` / `A<TAB>path` / `D<TAB>path`。
         #[arg(long)]
         git_diff: Option<String>,
+        /// 远程 Source API 地址（提供后启用 Hybrid 模式：本地优先，缺失时远程获取）。
+        #[arg(long)]
+        remote: Option<String>,
     },
 
     /// 查询已保存的分析结果。

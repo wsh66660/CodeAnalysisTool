@@ -67,10 +67,21 @@ impl MysqlRepository {
         .execute(&self.pool)
         .await
         .map_err(db)?;
-        sqlx::query("CREATE INDEX idx_symbols_qname ON symbols (qualified_name(191))")
-            .execute(&self.pool)
-            .await
-            .map_err(db)?;
+        // MySQL 不支持 CREATE INDEX IF NOT EXISTS：先查 information_schema 再决定是否创建
+        let index_exists: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM information_schema.statistics \
+             WHERE table_schema = DATABASE() \
+             AND table_name = 'symbols' AND index_name = 'idx_symbols_qname'",
+        )
+        .fetch_one(&self.pool)
+        .await
+        .map_err(db)?;
+        if index_exists == 0 {
+            sqlx::query("CREATE INDEX idx_symbols_qname ON symbols (qualified_name(191))")
+                .execute(&self.pool)
+                .await
+                .map_err(db)?;
+        }
         sqlx::query(
             "CREATE TABLE IF NOT EXISTS graph_edges (
                 id VARCHAR(255) NOT NULL,

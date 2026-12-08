@@ -686,12 +686,14 @@ impl SqliteRepository {
     ) -> CatResult<Vec<SymbolRow>> {
         let pattern = format!("%{query}%");
         // 只读取 READY 版本，BUILDING/FAILED 版本对查询不可见
+        // LIMIT 防止大型项目下 LIKE '%..%' 全表扫返回海量行
         let rows = sqlx::query(
             "SELECT s.symbol_type, s.qualified_name, s.signature, s.file_path, s.start_line, s.end_line
              FROM symbols s
              JOIN analysis_versions v ON s.project_id = v.project_id AND s.version_id = v.id
              WHERE s.project_id = ? AND s.version_id = ? AND v.status = 'READY' AND s.qualified_name LIKE ?
-             ORDER BY s.qualified_name",
+             ORDER BY s.qualified_name
+             LIMIT 1000",
         )
         .bind(project_id)
         .bind(version_id)
@@ -860,4 +862,258 @@ pub fn row_i64(row: &SqliteRow, column: &str) -> i64 {
 
 fn db(e: sqlx::Error) -> CatError {
     CatError::Storage(e.to_string())
+}
+
+/// 数据库配置：`mysql://` 前缀选择 MySQL，其余视为 SQLite 路径。
+pub enum DatabaseConfig {
+    Sqlite { url: String },
+    Mysql { url: String },
+}
+
+/// 统一存储句柄：CLI 与分析引擎只依赖本枚举，不直接依赖具体 Repository。
+pub enum StorageHandle {
+    Sqlite(SqliteRepository),
+    Mysql(MysqlRepository),
+}
+
+impl DatabaseConfig {
+    pub fn parse(db: &str) -> Self {
+        if db.starts_with("mysql://") {
+            Self::Mysql {
+                url: db.to_string(),
+            }
+        } else {
+            Self::Sqlite {
+                url: db.to_string(),
+            }
+        }
+    }
+
+    pub async fn connect(&self) -> CatResult<StorageHandle> {
+        match self {
+            DatabaseConfig::Sqlite { url } => Ok(StorageHandle::Sqlite(
+                SqliteRepository::connect_path(url).await?,
+            )),
+            DatabaseConfig::Mysql { url } => {
+                Ok(StorageHandle::Mysql(MysqlRepository::connect(url).await?))
+            }
+        }
+    }
+}
+
+/// MySQL 后端尚未实现的特性统一返回明确错误，不静默降级。
+macro_rules! delegate {
+    ($self:expr, $method:ident ( $($arg:expr),* ), $feature:literal) => {
+        match $self {
+            StorageHandle::Sqlite(repo) => repo.$method($($arg),*).await,
+            StorageHandle::Mysql(_) => {
+                Err(CatError::Config(
+                    concat!("MySQL backend does not yet support: ", $feature).to_string(),
+                ))
+            }
+        }
+    };
+}
+
+impl StorageHandle {
+    pub async fn upsert_project(&self, id: &str, name: &str, language: &str) -> CatResult<()> {
+        delegate!(self, upsert_project(id, name, language), "upsert_project")
+    }
+
+    pub async fn create_version(
+        &self,
+        id: &str,
+        project_id: &str,
+        revision: &str,
+        base_revision: Option<&str>,
+    ) -> CatResult<()> {
+        delegate!(
+            self,
+            create_version(id, project_id, revision, base_revision),
+            "create_version"
+        )
+    }
+
+    pub async fn save_program(
+        &self,
+        version_id: &str,
+        program: &Program,
+        status: &str,
+    ) -> CatResult<()> {
+        delegate!(
+            self,
+            save_program(version_id, program, status),
+            "save_program"
+        )
+    }
+
+    pub async fn finish_version(&self, id: &str, status: &str) -> CatResult<()> {
+        delegate!(self, finish_version(id, status), "finish_version")
+    }
+
+    pub async fn list_projects(&self) -> CatResult<Vec<ProjectRow>> {
+        delegate!(self, list_projects(), "list_projects")
+    }
+
+    pub async fn project_status(&self, project_id: &str) -> CatResult<ProjectStatus> {
+        delegate!(self, project_status(project_id), "project_status")
+    }
+
+    pub async fn save_file_hashes(
+        &self,
+        project_id: &str,
+        version_id: &str,
+        hash_pairs: &[(String, String)],
+    ) -> CatResult<()> {
+        delegate!(
+            self,
+            save_file_hashes(project_id, version_id, hash_pairs),
+            "save_file_hashes"
+        )
+    }
+
+    pub async fn get_file_hashes(
+        &self,
+        project_id: &str,
+        version_id: &str,
+    ) -> CatResult<Vec<(String, String)>> {
+        delegate!(
+            self,
+            get_file_hashes(project_id, version_id),
+            "get_file_hashes"
+        )
+    }
+
+    pub async fn find_symbols(
+        &self,
+        project_id: &str,
+        version_id: &str,
+        query: &str,
+    ) -> CatResult<Vec<SymbolRow>> {
+        delegate!(
+            self,
+            find_symbols(project_id, version_id, query),
+            "find_symbols"
+        )
+    }
+
+    pub async fn find_call_edges(
+        &self,
+        project_id: &str,
+        version_id: &str,
+        source_query: &str,
+    ) -> CatResult<Vec<GraphEdgeRow>> {
+        delegate!(
+            self,
+            find_call_edges(project_id, version_id, source_query),
+            "find_call_edges"
+        )
+    }
+
+    pub async fn copy_symbols(
+        &self,
+        project_id: &str,
+        base_version_id: &str,
+        new_version_id: &str,
+    ) -> CatResult<u64> {
+        delegate!(
+            self,
+            copy_symbols(project_id, base_version_id, new_version_id),
+            "copy_symbols"
+        )
+    }
+
+    pub async fn copy_graph_edges(
+        &self,
+        project_id: &str,
+        base_version_id: &str,
+        new_version_id: &str,
+    ) -> CatResult<u64> {
+        delegate!(
+            self,
+            copy_graph_edges(project_id, base_version_id, new_version_id),
+            "copy_graph_edges"
+        )
+    }
+
+    pub async fn delete_symbols_for_files(
+        &self,
+        project_id: &str,
+        version_id: &str,
+        paths: &[String],
+    ) -> CatResult<()> {
+        delegate!(
+            self,
+            delete_symbols_for_files(project_id, version_id, paths),
+            "delete_symbols_for_files"
+        )
+    }
+
+    pub async fn delete_edges_for_stems(
+        &self,
+        project_id: &str,
+        version_id: &str,
+        stems: &[String],
+    ) -> CatResult<()> {
+        delegate!(
+            self,
+            delete_edges_for_stems(project_id, version_id, stems),
+            "delete_edges_for_stems"
+        )
+    }
+
+    pub async fn delete_edges_for_method_prefixes(
+        &self,
+        project_id: &str,
+        version_id: &str,
+        method_prefixes: &[String],
+    ) -> CatResult<()> {
+        delegate!(
+            self,
+            delete_edges_for_method_prefixes(project_id, version_id, method_prefixes),
+            "delete_edges_for_method_prefixes"
+        )
+    }
+
+    pub async fn get_method_keys_for_files(
+        &self,
+        project_id: &str,
+        version_id: &str,
+        paths: &[String],
+    ) -> CatResult<Vec<String>> {
+        delegate!(
+            self,
+            get_method_keys_for_files(project_id, version_id, paths),
+            "get_method_keys_for_files"
+        )
+    }
+
+    pub async fn save_graph_edges(
+        &self,
+        project_id: &str,
+        version_id: &str,
+        edges: &[GraphEdgeRow],
+    ) -> CatResult<()> {
+        match self {
+            StorageHandle::Sqlite(repo) => {
+                repo.save_graph_edges(project_id, version_id, edges).await
+            }
+            StorageHandle::Mysql(repo) => {
+                MysqlRepository::save_graph_edges(repo, project_id, version_id, edges).await
+            }
+        }
+    }
+
+    pub async fn append_graph_edges(
+        &self,
+        project_id: &str,
+        version_id: &str,
+        edges: &[GraphEdgeRow],
+    ) -> CatResult<()> {
+        delegate!(
+            self,
+            append_graph_edges(project_id, version_id, edges),
+            "append_graph_edges"
+        )
+    }
 }

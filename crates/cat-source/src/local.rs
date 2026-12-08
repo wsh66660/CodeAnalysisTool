@@ -50,8 +50,13 @@ impl SourceResolver for LocalSourceResolver {
     async fn resolve_batch(&self, requests: Vec<SourceRequest>) -> CatResult<Vec<SourceFile>> {
         let mut files = Vec::with_capacity(requests.len());
         for request in requests {
-            if let Ok(file) = self.resolve(request).await {
-                files.push(file);
+            match self.resolve(request).await {
+                Ok(file) => files.push(file),
+                // 文件缺失允许跳过；权限/编码/IO 等硬错误不得静默吞掉
+                Err(CatError::SourceNotFound(path)) => {
+                    tracing::warn!(path, "local file missing");
+                }
+                Err(other) => return Err(other),
             }
         }
         Ok(files)

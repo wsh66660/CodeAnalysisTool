@@ -7,8 +7,19 @@ mod commands;
 use cat_core::{AnalysisStatus, Project, Revision, ScanStatistics};
 use cat_ir::Program;
 use cat_java::parse_file;
-use cat_source::{LocalSourceResolver, SourceRequest, SourceResolver};
-use cat_storage::SqliteRepository;
+use cat_source::{HybridSourceResolver, RemoteSourceResolver, SourceRequest, SourceResolver};
+
+/// 统一 Source Resolver 工厂：提供 `--remote <url>` 时启用 Hybrid 模式
+/// （本地优先，缺失时远程获取并写入缓存），否则退回纯本地。
+fn build_source_resolver(source_dir: &str, remote_url: Option<&str>) -> HybridSourceResolver {
+    let cache_root = std::path::Path::new("./data/source-cache");
+    let remote = remote_url.map(|url| {
+        let token = std::env::var("CAT_SOURCE_TOKEN").ok();
+        RemoteSourceResolver::new(url, token)
+    });
+    HybridSourceResolver::new(source_dir, cache_root, remote)
+}
+use cat_storage::DatabaseConfig;
 use clap::Parser;
 use commands::{Cli, Commands, QueryCommands};
 use std::path::Path;
@@ -65,6 +76,7 @@ async fn main() -> anyhow::Result<()> {
             mode,
             base_revision,
             git_diff,
+            remote,
         } => {
             scan(
                 &project_id,
@@ -74,6 +86,7 @@ async fn main() -> anyhow::Result<()> {
                 &mode,
                 base_revision.as_deref(),
                 git_diff.as_deref(),
+                remote.as_deref(),
             )
             .await?
         }
@@ -104,7 +117,9 @@ async fn main() -> anyhow::Result<()> {
 }
 
 async fn init(project_id: &str, name: &str, language: &str) -> anyhow::Result<()> {
-    let repo = SqliteRepository::connect_path("./data/code-analysis.db").await?;
+    let repo = DatabaseConfig::parse("./data/code-analysis.db")
+        .connect()
+        .await?;
     repo.upsert_project(project_id, name, language).await?;
     let project = Project {
         id: project_id.to_string().into(),
@@ -118,6 +133,7 @@ async fn init(project_id: &str, name: &str, language: &str) -> anyhow::Result<()
 /// 扫描源码目录：机器可读结果只输出到 stdout，进度日志输出到 stderr。
 /// mode = "incremental" 时基于基线版本做文件级失效重解析；
 /// 提供 git_diff 文件时以 `git diff --name-status` 输出确定变更集。
+#[allow(clippy::too_many_arguments)]
 async fn scan(
     project_id: &str,
     source_dir: &str,
@@ -126,8 +142,9 @@ async fn scan(
     mode: &str,
     base_revision: Option<&str>,
     git_diff: Option<&str>,
+    remote_url: Option<&str>,
 ) -> anyhow::Result<()> {
-    let resolver = LocalSourceResolver::new(source_dir);
+    let resolver = build_source_resolver(source_dir, remote_url);
     let paths = cat_source::collect_files(Path::new(source_dir), "java").await?;
     eprintln!("discovered {} java files", paths.len());
 
@@ -162,7 +179,7 @@ async fn scan(
     if let Some(parent) = Path::new(db_path).parent() {
         tokio::fs::create_dir_all(parent).await?;
     }
-    let repo = SqliteRepository::connect_path(db_path).await?;
+    let repo = DatabaseConfig::parse(db_path).connect().await?;
     repo.upsert_project(project_id, project_id, "java").await?;
 
     let version_id = format!("v-{}", uuid_like(revision));
@@ -250,6 +267,19 @@ async fn scan(
                     .map(|s| s.to_string_lossy().to_string())
             })
             .collect();
+        // 依赖失效扩大：变更文件的 extends/implements 涉及的父类型，
+        // 其动态分派目标可能变化，保守起见把这些类型的旧边一并失效
+        let supertypes: Vec<String> = contents
+            .iter()
+            .filter(|(p, _, _)| changed_paths.contains(p))
+            .flat_map(|(_, content, _)| extract_supertypes(content))
+            .collect();
+        eprintln!(
+            "incremental: invalidating supertypes {}",
+            supertypes.join(", ")
+        );
+        let mut stems = stems;
+        stems.extend(supertypes);
         repo.delete_edges_for_stems(project_id, &version_id, &stems)
             .await?;
     }
@@ -299,7 +329,9 @@ async fn scan(
         program.symbols.len()
     );
 
-    repo.save_program(&version_id, &program, "READY").await?;
+    // 版本以 BUILDING 起步：符号、边、哈希全部写完后再原子切换 READY，
+    // 避免中途失败导致不完整版本被查询端当作完整结果
+    repo.save_program(&version_id, &program, "BUILDING").await?;
 
     // CHA 解析调用点，CALLS 边持久化到 graph_edges
     let resolved = cat_callgraph::resolve(&program);
@@ -359,6 +391,9 @@ async fn scan(
     repo.save_file_hashes(project_id, &version_id, &hash_pairs)
         .await?;
 
+    // 符号、边、哈希全部写入成功后，原子切换为 READY，查询端才可见
+    repo.finish_version(&version_id, "READY").await?;
+
     let result = serde_json::json!({
         "projectId": project_id,
         "revision": revision,
@@ -381,7 +416,7 @@ async fn query_symbols(
     pattern: &str,
     db_path: &str,
 ) -> anyhow::Result<()> {
-    let repo = SqliteRepository::connect_path(db_path).await?;
+    let repo = DatabaseConfig::parse(db_path).connect().await?;
     let version_id = format!("v-{}", uuid_like(revision));
     let rows = repo.find_symbols(project_id, &version_id, pattern).await?;
     for row in rows {
@@ -396,7 +431,7 @@ async fn query_symbols(
 /// 在本地源码目录中定位包含目标方法的文件（按方法名末段匹配）。
 async fn locate_method(source_dir: &str, method: &str) -> anyhow::Result<(String, String)> {
     let name = method.rsplit('.').next().unwrap_or(method).to_string();
-    let resolver = LocalSourceResolver::new(source_dir);
+    let resolver = build_source_resolver(source_dir, None);
     let paths = cat_source::collect_files(Path::new(source_dir), "java").await?;
     for path in &paths {
         let file = resolver
@@ -453,7 +488,7 @@ async fn analyze_taint(
     sink_patterns: &[String],
     format: &str,
 ) -> anyhow::Result<()> {
-    let resolver = LocalSourceResolver::new(source_dir);
+    let resolver = build_source_resolver(source_dir, None);
     let paths = cat_source::collect_files(Path::new(source_dir), "java").await?;
     let mut program = Program::new(
         project_id.to_string().into(),
@@ -614,14 +649,14 @@ fn parse_name_status_diff(diff_path: &str) -> anyhow::Result<(Vec<String>, Vec<S
 }
 
 async fn project_list(db_path: &str) -> anyhow::Result<()> {
-    let repo = SqliteRepository::connect_path(db_path).await?;
+    let repo = DatabaseConfig::parse(db_path).connect().await?;
     let projects = repo.list_projects().await?;
     println!("{}", serde_json::to_string_pretty(&projects)?);
     Ok(())
 }
 
 async fn project_status(project_id: &str, db_path: &str) -> anyhow::Result<()> {
-    let repo = SqliteRepository::connect_path(db_path).await?;
+    let repo = DatabaseConfig::parse(db_path).connect().await?;
     let status = repo.project_status(project_id).await?;
     println!("{}", serde_json::to_string_pretty(&status)?);
     Ok(())
@@ -633,7 +668,7 @@ async fn query_callgraph(
     function: &str,
     db_path: &str,
 ) -> anyhow::Result<()> {
-    let repo = SqliteRepository::connect_path(db_path).await?;
+    let repo = DatabaseConfig::parse(db_path).connect().await?;
     let version_id = format!("v-{}", uuid_like(revision));
     let rows = repo
         .find_call_edges(project_id, &version_id, function)
@@ -649,4 +684,52 @@ async fn query_callgraph(
 fn uuid_like(revision: &str) -> String {
     let hash = cat_core::content_hash(revision.as_bytes());
     hash[..16].to_string()
+}
+
+/// 从 Java 源码提取 extends/implements 涉及的父类型简单名。
+/// 增量分析用它保守扩大失效范围：父类型的方法边可能因子类变更而变化。
+fn extract_supertypes(source: &str) -> Vec<String> {
+    let clause_after = |kw: &str| -> Option<String> {
+        let pos = source.find(kw)?;
+        let rest = &source[pos + kw.len()..];
+        // 子句在 implements 或 { 处结束
+        let end = rest
+            .find("implements")
+            .unwrap_or(rest.len())
+            .min(rest.find('{').unwrap_or(rest.len()));
+        Some(rest[..end].to_string())
+    };
+
+    let mut types = Vec::new();
+    for keyword in ["extends", "implements"] {
+        if let Some(clause) = clause_after(keyword) {
+            for ty in clause.split(',') {
+                let ty = ty.trim();
+                if !ty.is_empty() {
+                    types.push(ty.to_string());
+                }
+            }
+        }
+    }
+    types.sort();
+    types.dedup();
+    types
+}
+
+#[cfg(test)]
+mod supertype_tests {
+    use super::extract_supertypes;
+
+    #[test]
+    fn extracts_extends_and_implements() {
+        let src = "public class AliPaymentService extends BasePay implements PaymentService, Loggable {\n}\n";
+        let mut types = extract_supertypes(src);
+        types.sort();
+        assert_eq!(types, vec!["BasePay", "Loggable", "PaymentService"]);
+    }
+
+    #[test]
+    fn no_supertypes() {
+        assert!(extract_supertypes("class Plain {\n}").is_empty());
+    }
 }

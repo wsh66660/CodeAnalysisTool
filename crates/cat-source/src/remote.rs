@@ -150,6 +150,16 @@ impl RemoteSourceResolver {
         let revision = requests[0].revision.clone();
         let paths: Vec<String> = requests.iter().map(|r| r.path.clone()).collect();
 
+        // 请求集合必须属于同一 project_id 与 revision
+        if requests
+            .iter()
+            .any(|r| r.project_id != project_id || r.revision != revision)
+        {
+            return Err(CatError::Remote(
+                "batch requests must share the same projectId and revision".into(),
+            ));
+        }
+
         let url = format!("{}/api/internal/source/files/batch", self.base_url);
         let mut last_error = None;
         for _ in 0..=self.retry_count {
@@ -170,6 +180,14 @@ impl RemoteSourceResolver {
                         missing: body.missing,
                         ..BatchResolveResult::default()
                     };
+                    // 响应必须完整覆盖请求路径集合：files ∪ missing 之外的
+                    // 路径视为服务端异常，记入 failed，不能静默丢失
+                    let covered: std::collections::BTreeSet<String> = body
+                        .files
+                        .iter()
+                        .map(|f| f.path.clone())
+                        .chain(result.missing.iter().cloned())
+                        .collect();
                     for file in body.files {
                         let request = SourceRequest {
                             project_id: project_id.clone(),
@@ -184,6 +202,18 @@ impl RemoteSourceResolver {
                                 message: e.to_string(),
                             }),
                         }
+                    }
+                    // 响应必须完整覆盖请求路径集合：files ∪ missing 之外的
+                    // 路径视为服务端异常，记入 failed，不能静默丢失
+                    let uncovered = paths
+                        .iter()
+                        .filter(|p| !covered.contains(p.as_str()))
+                        .cloned();
+                    for path in uncovered {
+                        result.failed.push(SourceFetchError {
+                            path,
+                            message: "path not covered by batch response".into(),
+                        });
                     }
                     return Ok(result);
                 }
