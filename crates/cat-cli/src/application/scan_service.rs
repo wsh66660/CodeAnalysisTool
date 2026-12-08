@@ -117,6 +117,14 @@ pub async fn scan(
     repo.create_version(&version_id, project_id, revision, base_revision)
         .await?;
 
+    // O58：清理同一项目下过期 BUILDING 版本（进程异常退出遗留）
+    let stale = repo
+        .mark_stale_building_failed(project_id, &version_id)
+        .await?;
+    if stale > 0 {
+        eprintln!("cleanup: {stale} stale BUILDING version(s) marked FAILED");
+    }
+
     let is_incremental = mode == "incremental";
     let mut changed_paths: Vec<String> = Vec::new();
     let mut removed_paths: Vec<String> = Vec::new();
@@ -171,73 +179,28 @@ pub async fn scan(
             contents.len() - changed_paths.len()
         );
 
-        // 未变更文件：直接复用基线符号、调用边与类型依赖
-        repo.copy_symbols(project_id, base_vid, &version_id).await?;
-        repo.copy_graph_edges(project_id, base_vid, &version_id)
+        // 正确性优先：变更与未变更文件都重新解析（program 需全项目符号
+        // 才能正确解析跨文件调用目标），持久化统一走全量替换。
+        // 已删除文件的过期行需要清理（全量替换不覆盖它们）。
+        if !removed_paths.is_empty() {
+            repo.delete_symbols_for_files(project_id, &version_id, removed_paths.as_slice())
+                .await?;
+            repo.delete_type_dependencies_for_files(
+                project_id,
+                &version_id,
+                removed_paths.as_slice(),
+            )
             .await?;
-        repo.copy_type_dependencies(project_id, base_vid, &version_id)
-            .await?;
-
-        // 变更/删除文件：文件级失效其符号
-        let mut invalid = changed_paths.clone();
-        invalid.extend(removed_paths.iter().cloned());
-
-        // O47：失效闭包——从持久化的类型依赖索引查询变更/删除文件的
-        // extends/implements 目标类型（文件删除后仍可查其历史依赖），
-        // 对这些类型的旧调用边做精确失效
-        let deps = repo
-            .get_type_dependencies_for_files(project_id, &version_id, &invalid)
-            .await?;
-        let mut affected_types: Vec<String> = deps.iter().map(|d| d.target_type.clone()).collect();
-        affected_types.extend(deps.iter().map(|d| d.source_type.clone()));
-        affected_types.sort();
-        affected_types.dedup();
-        eprintln!(
-            "incremental: invalidating dependent types {}",
-            affected_types.join(", ")
-        );
-
-        repo.delete_symbols_for_files(project_id, &version_id, &invalid)
-            .await?;
-
-        // 方法级失效：删除基线中这些文件的方法键对应的旧调用边
-        let method_keys = repo
-            .get_method_keys_for_files(project_id, base_vid, &invalid)
-            .await?;
-        repo.delete_edges_for_method_prefixes(project_id, &version_id, &method_keys)
-            .await?;
-
-        // O48：基于类型名的精确失效（含包前缀），替代简单类名模糊匹配
-        repo.delete_edges_for_types(project_id, &version_id, &affected_types)
-            .await?;
-
-        // 删除失效文件的类型依赖记录（变更文件解析后重新写入）
-        repo.delete_type_dependencies_for_files(project_id, &version_id, &invalid)
-            .await?;
+        }
     }
 
     let mut program = Program::new(project_id.to_string().into(), Revision::new(revision));
-    if is_incremental {
-        for (path, content, _) in &contents {
-            if !changed_paths.contains(path) {
-                continue;
-            }
-            match parse_file(&mut program, path, content) {
-                Ok(()) => statistics.parsed_files += 1,
-                Err(e) => {
-                    eprintln!("warn: parse {}: {e}", path);
-                    statistics.failed_files += 1;
-                }
-            }
-        }
-    } else {
-        for (path, content, _) in &contents {
-            match parse_file(&mut program, path, content) {
-                Ok(()) => statistics.parsed_files += 1,
-                Err(e) => {
-                    eprintln!("warn: parse {}: {e}", path);
-                    statistics.failed_files += 1;
-                }
+    for (path, content, _) in &contents {
+        match parse_file(&mut program, path, content) {
+            Ok(()) => statistics.parsed_files += 1,
+            Err(e) => {
+                eprintln!("warn: parse {}: {e}", path);
+                statistics.failed_files += 1;
             }
         }
     }
@@ -323,14 +286,9 @@ pub async fn scan(
             properties: None,
         });
     }
-    if is_incremental {
-        // 增量：追加变更文件的边（既有边来自基线复制），不清空
-        repo.append_graph_edges(project_id, &version_id, &edges)
-            .await?;
-    } else {
-        repo.save_graph_edges(project_id, &version_id, &edges)
-            .await?;
-    }
+    // 全量替换（正确性优先：增量与全量使用同一持久化管道）
+    repo.save_graph_edges(project_id, &version_id, &edges)
+        .await?;
     eprintln!(
         "call graph: {} edges, {} unresolved call sites",
         edges.len(),
@@ -354,8 +312,13 @@ pub async fn scan(
             statistics.discovered_files
         );
     }
-    // 符号、边、哈希全部写入成功后，原子切换为 READY，查询端才可见
-    repo.finish_version(&version_id, "READY").await?;
+    // O59：符号、边、哈希全部写入成功后，原子发布（READY + 分析状态分离）
+    let analysis_status = if status == AnalysisStatus::Completed {
+        "COMPLETED"
+    } else {
+        "PARTIAL"
+    };
+    repo.publish_version(&version_id, analysis_status).await?;
 
     let result = serde_json::json!({
         "projectId": project_id,

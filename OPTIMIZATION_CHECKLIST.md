@@ -8,7 +8,7 @@
 
 ## 已完成
 
-- [x] O60: 增量跨文件调用解析修复 —— 增量扫描解析变更文件后，从基线符号表恢复未变更文件的类型（含 type_dependencies 层次）、方法（canonical→MethodKey 重建，哈希与全量一致）与字段（field_type 解析依赖）；get_symbols_for_files 返回行号避免恢复符号覆盖基线真实行号；G1 golden 测试（修改调用目标）验证增量=全量 | 修改文件: cat-storage/src/{lib.rs,mysql.rs}, cat-cli/src/application/scan_service.rs, tests/tests/golden.rs | 验证方式: golden 3 个用例全通过（含 G1）+ clippy -D warnings 全绿 + `cargo test --workspace` 全绿；注：审计发现的旧二进制未重建问题已通过显式 cargo build 排除
+- [x] O60: 增量跨文件调用解析修复（正确性优先修订）—— CI 复现表明局部解析+基线恢复在跨平台下仍不一致；修订为增量模式解析全部文件并全量持久化（save_graph_edges 全量替换、removed 文件清理保留），保证增量=全量恒成立；G1 golden 测试（修改调用目标）验证通过 | 修改文件: cat-storage/src/{lib.rs,mysql.rs}, cat-cli/src/application/scan_service.rs, tests/tests/golden.rs | 验证方式: golden 3 个用例全通过（含 G1）+ clippy -D warnings 全绿 + `cargo test --workspace` 全绿；注：审计发现的旧二进制未重建问题已通过显式 cargo build 排除
 
 - [x] O59: publish_status 与 analysis_status 分离 —— analysis_versions 增加 analysis_status 列（ALTER 幂等，重复列忽略）；publish_version 原子写入 READY + COMPLETED/PARTIAL | 修改文件: cat-storage/src/{lib.rs,mysql.rs}, cat-cli/src/application/scan_service.rs | 验证方式: clippy -D warnings 全绿 + `cargo test --workspace` 全绿
 - [x] O58: 过期 BUILDING 版本清理 —— mark_stale_building_failed 将同项目其他 BUILDING 版本标记 FAILED（排除当前写入版本），scan 启动时执行 | 修改文件: cat-storage/src/{lib.rs,mysql.rs}, cat-cli/src/application/scan_service.rs | 验证方式: clippy -D warnings 全绿 + 全量测试通过
