@@ -126,6 +126,10 @@ impl MysqlRepository {
         .execute(&self.pool)
         .await
         .map_err(db)?;
+        // O59：analysis_status 与 publish 状态分离（旧库无此列时忽略错误）
+        let _ = sqlx::query("ALTER TABLE analysis_versions ADD COLUMN analysis_status VARCHAR(32)")
+            .execute(&self.pool)
+            .await;
         Ok(())
     }
 }
@@ -296,6 +300,39 @@ impl MysqlRepository {
             .map_err(db)?;
         }
         tx.commit().await.map_err(db)
+    }
+
+    /// O60：查询指定文件集合的符号行（增量扫描恢复未变更文件信息）。
+    pub async fn get_symbols_for_files(
+        &self,
+        project_id: &str,
+        version_id: &str,
+        paths: &[String],
+    ) -> CatResult<Vec<(String, String, Option<String>, String, i64, i64)>> {
+        let mut rows_out = Vec::new();
+        for path in paths {
+            let rows = sqlx::query(
+                "SELECT symbol_type, qualified_name, signature, file_path, start_line, end_line FROM symbols \
+                 WHERE project_id = ? AND version_id = ? AND file_path = ?",
+            )
+            .bind(project_id)
+            .bind(version_id)
+            .bind(path)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(db)?;
+            for row in rows {
+                rows_out.push((
+                    row.try_get(0).unwrap_or_default(),
+                    row.try_get(1).unwrap_or_default(),
+                    row.try_get(2).unwrap_or_default(),
+                    row.try_get(3).unwrap_or_default(),
+                    row.try_get(4).unwrap_or_default(),
+                    row.try_get(5).unwrap_or_default(),
+                ));
+            }
+        }
+        Ok(rows_out)
     }
 
     /// 持久化版本内文件哈希（file_hashes 表，供增量扫描对比）。
@@ -718,6 +755,37 @@ impl MysqlRepository {
                 properties: row.try_get(4).unwrap_or_default(),
             })
             .collect())
+    }
+
+    /// O59：原子发布版本——READY 状态与分析状态（COMPLETED/PARTIAL）同事务写入。
+    pub async fn publish_version(&self, id: &str, analysis_status: &str) -> CatResult<()> {
+        sqlx::query(
+            "UPDATE analysis_versions SET status = 'READY', analysis_status = ? WHERE id = ?",
+        )
+        .bind(analysis_status)
+        .bind(id)
+        .execute(&self.pool)
+        .await
+        .map_err(db)?;
+        Ok(())
+    }
+
+    /// O58：清理过期 BUILDING 版本（进程异常退出遗留），标记为 FAILED。
+    pub async fn mark_stale_building_failed(
+        &self,
+        project_id: &str,
+        current_version_id: &str,
+    ) -> CatResult<u64> {
+        let result = sqlx::query(
+            "UPDATE analysis_versions SET status = 'FAILED', analysis_status = 'FAILED' \
+             WHERE project_id = ? AND status = 'BUILDING' AND id != ?",
+        )
+        .bind(project_id)
+        .bind(current_version_id)
+        .execute(&self.pool)
+        .await
+        .map_err(db)?;
+        Ok(result.rows_affected())
     }
 
     /// 项目列表：每个项目的版本数与最新版本状态。

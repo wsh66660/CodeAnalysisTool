@@ -172,6 +172,11 @@ impl SqliteRepository {
         .execute(&self.pool)
         .await
         .map_err(db)?;
+        // O59：analysis_status（COMPLETED/PARTIAL/FAILED）与 publish 状态（READY）分离。
+        // 旧库无此列，ALTER 已存在列时忽略错误（let _ 丢弃 Result）。
+        let _ = sqlx::query("ALTER TABLE analysis_versions ADD COLUMN analysis_status TEXT")
+            .execute(&self.pool)
+            .await;
         sqlx::query(
             "CREATE INDEX IF NOT EXISTS idx_edges_src ON graph_edges (project_id, version_id, source_id, edge_type)",
         )
@@ -537,6 +542,79 @@ impl SqliteRepository {
             .map_err(db)?;
         }
         tx.commit().await.map_err(db)
+    }
+
+    /// O59：原子发布版本——READY 状态与分析状态（COMPLETED/PARTIAL）同事务写入。
+    pub async fn publish_version(&self, id: &str, analysis_status: &str) -> CatResult<()> {
+        let mut tx = self
+            .pool
+            .begin()
+            .await
+            .map_err(|e| CatError::Storage(e.to_string()))?;
+        sqlx::query(
+            "UPDATE analysis_versions SET status = 'READY', analysis_status = ? WHERE id = ?",
+        )
+        .bind(analysis_status)
+        .bind(id)
+        .execute(&mut *tx)
+        .await
+        .map_err(db)?;
+        tx.commit()
+            .await
+            .map_err(|e| CatError::Storage(e.to_string()))
+    }
+
+    /// O58：清理过期 BUILDING 版本（进程异常退出遗留），标记为 FAILED。
+    /// 当前正在写入的版本（current_version_id）不受影响。
+    pub async fn mark_stale_building_failed(
+        &self,
+        project_id: &str,
+        current_version_id: &str,
+    ) -> CatResult<u64> {
+        let result = sqlx::query(
+            "UPDATE analysis_versions SET status = 'FAILED', analysis_status = 'FAILED' \
+             WHERE project_id = ? AND status = 'BUILDING' AND id != ?",
+        )
+        .bind(project_id)
+        .bind(current_version_id)
+        .execute(&self.pool)
+        .await
+        .map_err(db)?;
+        Ok(result.rows_affected())
+    }
+
+    /// O60：查询指定文件集合的符号行（symbol_type, qualified_name, signature, file_path），
+    /// 用于增量扫描从基线恢复未变更文件的类型、方法与字段信息。
+    pub async fn get_symbols_for_files(
+        &self,
+        project_id: &str,
+        version_id: &str,
+        paths: &[String],
+    ) -> CatResult<Vec<(String, String, Option<String>, String, i64, i64)>> {
+        let mut rows_out = Vec::new();
+        for path in paths {
+            let rows = sqlx::query(
+                "SELECT symbol_type, qualified_name, signature, file_path, start_line, end_line FROM symbols \
+                 WHERE project_id = ? AND version_id = ? AND file_path = ?",
+            )
+            .bind(project_id)
+            .bind(version_id)
+            .bind(path)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(db)?;
+            for row in rows {
+                rows_out.push((
+                    row.try_get(0).unwrap_or_default(),
+                    row.try_get(1).unwrap_or_default(),
+                    row.try_get(2).unwrap_or_default(),
+                    row.try_get(3).unwrap_or_default(),
+                    row.try_get(4).unwrap_or_default(),
+                    row.try_get(5).unwrap_or_default(),
+                ));
+            }
+        }
+        Ok(rows_out)
     }
 
     /// O47：保存类型依赖关系（INSERT OR REPLACE：同键幂等）。
@@ -1270,6 +1348,46 @@ impl StorageHandle {
             delete_edges_for_types(project_id, version_id, type_qnames),
             "delete_edges_for_types"
         )
+    }
+
+    /// O60：查询指定文件集合的符号行（增量扫描恢复未变更文件信息）。
+    pub async fn get_symbols_for_files(
+        &self,
+        project_id: &str,
+        version_id: &str,
+        paths: &[String],
+    ) -> CatResult<Vec<(String, String, Option<String>, String, i64, i64)>> {
+        delegate!(
+            self,
+            get_symbols_for_files(project_id, version_id, paths),
+            "get_symbols_for_files"
+        )
+    }
+
+    /// O59：原子发布版本——READY 状态与分析状态同事务写入。
+    pub async fn publish_version(&self, id: &str, analysis_status: &str) -> CatResult<()> {
+        match self {
+            StorageHandle::Sqlite(repo) => repo.publish_version(id, analysis_status).await,
+            StorageHandle::Mysql(repo) => repo.publish_version(id, analysis_status).await,
+        }
+    }
+
+    /// O58：清理过期 BUILDING 版本（进程异常退出遗留）。
+    pub async fn mark_stale_building_failed(
+        &self,
+        project_id: &str,
+        current_version_id: &str,
+    ) -> CatResult<u64> {
+        match self {
+            StorageHandle::Sqlite(repo) => {
+                repo.mark_stale_building_failed(project_id, current_version_id)
+                    .await
+            }
+            StorageHandle::Mysql(repo) => {
+                repo.mark_stale_building_failed(project_id, current_version_id)
+                    .await
+            }
+        }
     }
 
     pub async fn delete_symbols_for_files(

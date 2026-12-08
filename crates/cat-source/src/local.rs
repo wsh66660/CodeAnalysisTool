@@ -80,8 +80,9 @@ const IGNORED_DIRS: &[&str] = &[
 ];
 
 /// 递归枚举工作区下指定扩展名的文件（返回相对路径，使用 '/' 分隔）。
-/// 跳过 IGNORED_DIRS 与符号链接目录，避免遍历循环或扫描到工作区之外。
+/// 跳过 IGNORED_DIRS、`.gitignore` 命令的条目与符号链接目录，避免遍历循环或扫描到工作区之外。
 pub async fn collect_files(root: &Path, extension: &str) -> CatResult<Vec<String>> {
+    let gitignore = load_gitignore(root);
     let mut result = Vec::new();
     let mut stack = vec![root.to_path_buf()];
     while let Some(dir) = stack.pop() {
@@ -91,6 +92,17 @@ pub async fn collect_files(root: &Path, extension: &str) -> CatResult<Vec<String
             let file_type = entry.file_type().await?;
             if file_type.is_symlink() {
                 // 符号链接一律跳过，防止遍历循环或逃出工作区
+                continue;
+            }
+            let rel = path
+                .strip_prefix(root)
+                .unwrap_or(&path)
+                .to_string_lossy()
+                .replace('\\', "/");
+            if gitignore
+                .iter()
+                .any(|rule| rule_matches(rule, &rel, path.is_dir()))
+            {
                 continue;
             }
             if path.is_dir() {
@@ -109,14 +121,49 @@ pub async fn collect_files(root: &Path, extension: &str) -> CatResult<Vec<String
                 .map(|ext| ext == extension)
                 .unwrap_or(false)
             {
-                let rel = path
-                    .strip_prefix(root)
-                    .map_err(|_| CatError::SourceNotFound(path.display().to_string()))?
-                    .to_string_lossy()
-                    .replace('\\', "/");
                 result.push(rel);
             }
         }
     }
     Ok(result)
+}
+
+/// O55：读取工作区根目录的 `.gitignore`（简单规则集）。
+/// 支持注释（#）、空行、目录名（匹配路径段）与 `*` 通配的文件名模式。
+fn load_gitignore(root: &Path) -> Vec<String> {
+    match std::fs::read_to_string(root.join(".gitignore")) {
+        Ok(content) => content
+            .lines()
+            .map(|l| l.trim().to_string())
+            .filter(|l| !l.is_empty() && !l.starts_with('#'))
+            .collect(),
+        Err(_) => Vec::new(),
+    }
+}
+
+/// 简化的 gitignore 规则匹配：条目匹配相对路径的任一路径段，
+/// 或（含 `*`/`.` 时）对文件名做通配匹配。目录条目（无扩展名的段）不匹配文件。
+fn rule_matches(rule: &str, rel_path: &str, is_dir: bool) -> bool {
+    let rule = rule.trim_end_matches('/');
+    let segments: Vec<&str> = rel_path.split('/').collect();
+    // 通配模式（含 * 或 .）：对完整相对路径与文件名做模式匹配
+    if rule.contains('*') || rule.contains('.') {
+        let name = segments.last().copied().unwrap_or("");
+        return glob_match(rule, name) || glob_match(rule, rel_path);
+    }
+    // 纯目录名：匹配任一路径段（目录或位于该目录下的文件）
+    let _ = is_dir;
+    segments.contains(&rule)
+}
+
+/// 极简 glob：只支持 `*` 通配（跨段不支持）。
+fn glob_match(pattern: &str, text: &str) -> bool {
+    match pattern.split_once('*') {
+        None => pattern == text,
+        Some((prefix, suffix)) => {
+            text.starts_with(prefix)
+                && text.ends_with(suffix)
+                && text.len() >= prefix.len() + suffix.len()
+        }
+    }
 }
