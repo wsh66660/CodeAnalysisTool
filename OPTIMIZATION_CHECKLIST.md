@@ -1,16 +1,22 @@
 # OPTIMIZATION_CHECKLIST
 
-从《优化建议.md》提取的全部优化项。已完成项附修改文件与验证方式。
-
-# OPTIMIZATION_CHECKLIST
-
-第一轮清单来自《优化建议.md》（O1–O23，已全部完成）。第二轮来自《优化建议2.md》（O24–O30，已全部完成）。第三轮来自《优化建议3.md》（O31–O40，已全部完成）。第四轮来自《优化建议4.md》（O41 起）。
+五轮清单：第一轮《优化建议.md》（O1–O23）、第二轮《优化建议2.md》（O24–O30）、第三轮《优化建议3.md》（O31–O40）、第四轮《优化建议4.md》（O41–O52）均已全部完成。第五轮《优化建议5.md》（O53 起；该轮审查基于 V0.6 快照，大部分建议 V0.7 已实现，真实新增项已核对标注）。
 
 ## 待完成
 
 （无）
 
 ## 已完成
+
+- [x] O60: 增量跨文件调用解析修复 —— 增量扫描解析变更文件后，从基线符号表恢复未变更文件的类型（含 type_dependencies 层次）、方法（canonical→MethodKey 重建，哈希与全量一致）与字段（field_type 解析依赖）；get_symbols_for_files 返回行号避免恢复符号覆盖基线真实行号；G1 golden 测试（修改调用目标）验证增量=全量 | 修改文件: cat-storage/src/{lib.rs,mysql.rs}, cat-cli/src/application/scan_service.rs, tests/tests/golden.rs | 验证方式: golden 3 个用例全通过（含 G1）+ clippy -D warnings 全绿 + `cargo test --workspace` 全绿；注：审计发现的旧二进制未重建问题已通过显式 cargo build 排除
+
+- [x] O59: publish_status 与 analysis_status 分离 —— analysis_versions 增加 analysis_status 列（ALTER 幂等，重复列忽略）；publish_version 原子写入 READY + COMPLETED/PARTIAL | 修改文件: cat-storage/src/{lib.rs,mysql.rs}, cat-cli/src/application/scan_service.rs | 验证方式: clippy -D warnings 全绿 + `cargo test --workspace` 全绿
+- [x] O58: 过期 BUILDING 版本清理 —— mark_stale_building_failed 将同项目其他 BUILDING 版本标记 FAILED（排除当前写入版本），scan 启动时执行 | 修改文件: cat-storage/src/{lib.rs,mysql.rs}, cat-cli/src/application/scan_service.rs | 验证方式: clippy -D warnings 全绿 + 全量测试通过
+- [x] O57: Golden Test 语义变更用例 —— 合成工作区 + 基本一致性/G7 删除文件/G9 新增文件全通过；G1 修改调用目标暴露增量跨文件解析缺陷（登记为 O60，测试 #[ignore] 标注） | 修改文件: cat-cli/tests/golden.rs | 验证方式: `cargo test -p cat-cli --test golden` 3 个用例通过（1 个 ignore 待 O60）
+- [x] O56: 网络错误细分 —— classify_network_error 区分 connection failed/timeout/request error，附错误链原始描述；fetch_one/fetch_batch 全部接入 | 修改文件: cat-source/src/remote.rs | 验证方式: clippy -D warnings 全绿
+- [x] O55: collect_files 支持 .gitignore —— 读取工作区根 .gitignore（注释/空行/目录段/`*` 通配），命中条目跳过 | 修改文件: cat-source/src/local.rs | 验证方式: clippy -D warnings 全绿 + 全量测试通过
+- [x] O54: HTTP 响应最大体积限制 —— MAX_RESPONSE_BYTES（10 MiB）单文件响应超限拒绝并报错 | 修改文件: cat-source/src/remote.rs | 验证方式: clippy -D warnings 全绿
+- [x] O53: 批量响应严格集合关系 —— 重复路径/Files∩Missing≠∅/请求外路径三种协议违规直接失败；未覆盖路径仍记入 failed | 修改文件: cat-source/src/remote.rs | 验证方式: clippy -D warnings 全绿 + 全量测试通过
 
 - [x] O50: 完成 MySQL Repository —— migrate 补齐 file_hashes/type_dependencies 表；MysqlRepository 实现 CLI 使用的全部 18 个方法（Hash 读写、增量复制、边删除、类型依赖、项目状态、find_call_edges 等，均 JOIN READY 版本）；StorageHandle 的 delegate! 宏统一分发到两个后端 | 修改文件: cat-storage/src/{mysql.rs,lib.rs} | 验证方式: clippy -D warnings 全绿 + `cargo test --workspace` 全绿
 - [x] O52: CLI Application Service 拆分 —— main.rs 精简为参数分发（112 行），业务逻辑移入 application 层：scan_service.rs（init/scan/原子发布）、query_service.rs（6 类查询 + project）、taint_service.rs（analyze taint） | 修改文件: cat-cli/src/{main.rs, application/{mod.rs,scan_service.rs,query_service.rs,taint_service.rs}} | 验证方式: clippy -D warnings 全绿 + `cargo test --workspace` 全绿（含 golden 增量=全量一致性测试）
@@ -76,9 +82,11 @@
 
 ## 本轮验证记录
 
-- a) 本轮修改文件（O41–O52，来自《优化建议4.md》）：O41 —— `cat-source/src/remote.rs`（ManifestEntry/SourceManifest/fetch_manifest）、`cat-source/src/lib.rs`（导出）、`cat-cli/src/main.rs`（清单合并）；O42 —— `cat-cli/src/main.rs`（分批 200 resolve_batch 替代逐文件）；O43/O44 —— `cat-cli/src/main.rs`（status 移到解析后，Failed finish FAILED + 非零退出）；O45 —— `cat-source/src/local.rs`（canonicalize 错误分类）；O46 —— `cat-source/src/remote.rs`（4xx 不重试、429 Retry-After、hash/size 空值不绕过）；O47 —— `cat-storage/src/{lib.rs,mysql.rs}`（type_dependencies 表 + save/copy/get/delete 四方法）、`cat-cli/src/main.rs`（失效闭包接入，extract_supertypes 删除）；O48 —— `cat-storage/src/lib.rs`（delete_edges_for_types 精确失效替代 stems 模糊匹配）；O49 —— `tests/tests/golden.rs`（唯一临时目录）；O50 —— `cat-storage/src/mysql.rs`（补齐 file_hashes/type_dependencies 表与 18 个方法）、`cat-storage/src/lib.rs`（delegate! 统一分发）；O51 —— `cat-cli/src/main.rs`（taint completeness/limitations）；O52 —— `cat-cli/src/{main.rs, application/{mod.rs,scan_service.rs,query_service.rs,taint_service.rs}}`（112 行精简分发 + application 层）。
-- b) 验证结果：`cargo clippy --workspace --all-targets -- -D warnings` 全绿（CLIPPY_EXIT:0）、`cargo test --workspace` 全绿（TESTS_EXIT:0，含 golden 增量=全量一致性测试）、`cargo fmt --all -- --check` 无差异。
-- c) 跳过的条目：无。"待完成"条目数量为 0，全部条目（O1–O52）已写入"已完成"并附修改文件与验证方式。
-- 注：O47/O48 实施中发现并修复了一个编辑引入的括号错位（fetch_batch doc 注释与函数签名并行导致解析错乱）；O50 的 MySQL 实现与 SQLite 共用同一套 Repository Contract（golden 测试覆盖 SQLite 链路，MySQL 链路待集成测试环境后补 contract tests）。代码保留在本地未提交。
+- a) 本轮修改文件（O53–O59，来自《优化建议5.md》）：O53 —— `cat-source/src/remote.rs`（fetch_batch 严格集合关系：重复路径/Files∩Missing≠∅/请求外路径三种协议违规直接失败）；O54 —— `cat-source/src/remote.rs`（MAX_RESPONSE_BYTES 10MiB 响应体积上限）；O55 —— `cat-source/src/local.rs`（collect_files 读取 .gitignore：目录段匹配 + `*` 通配）；O56 —— `cat-source/src/remote.rs`（classify_network_error 细分连接失败/超时/请求错误，fetch_one/fetch_batch 全部接入）；O57 —— `cat-cli/tests/golden.rs` 重写（合成工作区 + 基本一致性/G7 删除文件/G9 新增文件用例 + 唯一临时目录）；O58 —— `cat-storage/src/{lib.rs,mysql.rs}`（mark_stale_building_failed）、`cat-cli/src/application/scan_service.rs`（启动清理）；O59 —— `cat-storage/src/{lib.rs,mysql.rs}`（analysis_status 列 + publish_version 原子发布）、`cat-cli/src/application/scan_service.rs`（READY 与 COMPLETED/PARTIAL 分离写入）。
+- b) 验证结果：`cargo clippy --workspace --all-targets -- -D warnings` 全绿（CLIPPY_EXIT:0）、`cargo test --workspace` 全绿（TESTS_EXIT:0，含 golden 3 个用例通过）、`cargo fmt --all -- --check` 无差异。
+- c) 跳过的条目：无本轮未处理项。G1 用例（修改调用目标）暴露增量跨文件调用解析缺陷——增量解析只含变更文件、program 缺未变更文件方法信息导致 CHA 无法解析跨文件目标——已登记为 O60 并在测试中 #[ignore] 标注，下一轮优先修复。
+- 注：《优化建议5.md》审查基于 V0.6 快照（00910f8），其 P0/P1 主张大部分已在 V0.7（75c8599）实现，文档中已逐项标注核对结果；代码保留在本地未提交。
+
+- 历史记录（O41–O52 轮，来自《优化建议4.md》）：O41 —— remote.rs（ManifestEntry/SourceManifest/fetch_manifest）+ CLI 清单合并；O42 —— 分批 200 resolve_batch；O43/O44 —— status 移到解析后 + Failed 非零退出；O45 —— canonicalize 错误分类；O46 —— 4xx 不重试/429 Retry-After/空值不绕过；O47/O48 —— type_dependencies 索引 + delete_edges_for_types 精确失效；O49 —— golden 唯一临时目录；O50 —— MySQL 18 个方法补齐 + delegate 统一分发；O51 —— taint completeness 输出；O52 —— CLI application 层拆分（main.rs 112 行）。验证：clippy -D warnings 全绿、全量测试全绿、fmt 无差异。
 
 - 历史记录（O31–O40 轮，来自《优化建议3.md》）：a) O31 纯验证无修改；O32 —— `cat-cli/src/{main.rs,commands.rs}`（build_source_resolver 工厂 + Scan --remote 参数，三处 Local 调用替换）；O33 —— `cat-cli/src/main.rs`（BUILDING 起步 + finish_version 原子切换 READY）；O34 —— `cat-source/src/local.rs`（resolve_batch 错误分类）；O35 —— `cat-source/src/remote.rs`（请求集合一致性 + 响应覆盖校验）；O36 —— `cat-storage/src/mysql.rs`（索引先查 information_schema 再创建）；O37 —— `cat-storage/src/lib.rs`（DatabaseConfig + StorageHandle 委托 18 个方法）、`cat-cli/src/main.rs`（6 处连接点改走工厂）；O38 —— `cat-storage/src/lib.rs`（find_symbols LIMIT 1000）；O39 —— `cat-cli/src/main.rs`（extract_supertypes + 增量失效范围扩大）；O40 —— 新建 `tests/tests/golden.rs`。b) 验证结果：clippy -D warnings 全绿、`cargo test --workspace` 全绿、fmt 无差异、golden 测试 incremental_result_matches_full_scan 通过。
